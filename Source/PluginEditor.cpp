@@ -3,13 +3,94 @@
 
 namespace Colours
 {
-    const juce::Colour bg     { 0xff1b1d22 };
-    const juce::Colour panel  { 0xff262a31 };
-    const juce::Colour accent { 0xff5fb3a1 };
-    const juce::Colour text   { 0xffe4e6ea };
-    const juce::Colour dim    { 0xff8d939e };
+    const juce::Colour bg       { 0xff17191d };
+    const juce::Colour panel    { 0xff23272e };
+    const juce::Colour panelHi  { 0xff2c313a };
+    const juce::Colour accent   { 0xff5fb3a1 };
+    const juce::Colour accent2  { 0xffd9a25f };
+    const juce::Colour text     { 0xffe4e6ea };
+    const juce::Colour dim      { 0xff8d939e };
+    const juce::Colour error    { 0xffe07a6a };
 }
 
+static void drawPanel (juce::Graphics& g, juce::Rectangle<int> r, const juce::String& title)
+{
+    if (r.isEmpty()) return;
+    g.setColour (Colours::panel);
+    g.fillRoundedRectangle (r.toFloat(), 7.0f);
+    g.setColour (Colours::dim);
+    g.setFont (juce::FontOptions (11.5f, juce::Font::bold));
+    g.drawText (title, r.reduced (12, 6).removeFromTop (16), juce::Justification::left);
+}
+
+// ============================================================================
+void SFTunePlayerEditor::LibraryModel::paintListBoxItem (int row, juce::Graphics& g, int w, int h, bool selected)
+{
+    if (! juce::isPositiveAndBelow (row, (int) ed.filtered.size())) return;
+    const auto& files = ed.proc.getLibraryFiles();
+    const int idx = ed.filtered[(size_t) row];
+    if (! juce::isPositiveAndBelow (idx, files.size())) return;
+    const auto f = files.getReference (idx);
+
+    const bool loaded  = f == ed.proc.getSoundFile();
+    const bool loading = ed.proc.isLoading() && f == ed.proc.getLoadingFile();
+
+    if (selected)        g.fillAll (Colours::accent.withAlpha (0.28f));
+    else if (row % 2)    g.fillAll (juce::Colours::white.withAlpha (0.025f));
+    if (loaded || loading)
+    {
+        g.setColour (loading ? Colours::accent2 : Colours::accent);
+        g.fillRect (0, 2, 3, h - 4);
+    }
+
+    // badge
+    const bool isSfz = f.hasFileExtension ("sfz");
+    auto r = juce::Rectangle<int> (0, 0, w, h).reduced (8, 0);
+    auto badge = r.removeFromLeft (30).withSizeKeepingCentre (30, 16);
+    g.setColour ((isSfz ? Colours::accent2 : Colours::accent).withAlpha (0.22f));
+    g.fillRoundedRectangle (badge.toFloat(), 3.0f);
+    g.setColour (isSfz ? Colours::accent2 : Colours::accent);
+    g.setFont (juce::FontOptions (10.0f, juce::Font::bold));
+    g.drawText (isSfz ? "SFZ" : "SF2", badge, juce::Justification::centred);
+    r.removeFromLeft (8);
+
+    // name + sub-folder
+    const auto rel = f.getParentDirectory().getRelativePathFrom (ed.proc.getBrowseFolder());
+    g.setColour (Colours::text);
+    g.setFont (juce::FontOptions (14.0f, loaded ? juce::Font::bold : juce::Font::plain));
+    if (rel.isNotEmpty() && rel != ".")
+    {
+        g.drawText (f.getFileNameWithoutExtension(), r.withTrimmedBottom (h / 2 - 2), juce::Justification::bottomLeft, true);
+        g.setColour (Colours::dim);
+        g.setFont (juce::FontOptions (11.0f));
+        g.drawText (rel, r.withTrimmedTop (h / 2 + 1), juce::Justification::topLeft, true);
+    }
+    else
+        g.drawText (f.getFileNameWithoutExtension(), r, juce::Justification::centredLeft, true);
+}
+
+juce::String SFTunePlayerEditor::LibraryModel::getTooltipForRow (int row)
+{
+    if (! juce::isPositiveAndBelow (row, (int) ed.filtered.size())) return {};
+    return ed.proc.getLibraryFiles()[ed.filtered[(size_t) row]].getFullPathName();
+}
+
+void SFTunePlayerEditor::PresetModel::paintListBoxItem (int row, juce::Graphics& g, int w, int h, bool selected)
+{
+    if (! juce::isPositiveAndBelow (row, ed.presetNames.size())) return;
+    if (selected)     g.fillAll (Colours::accent.withAlpha (0.28f));
+    else if (row % 2) g.fillAll (juce::Colours::white.withAlpha (0.025f));
+    const auto full = ed.presetNames[row];
+    auto r = juce::Rectangle<int> (0, 0, w, h).reduced (8, 0);
+    g.setFont (juce::FontOptions (11.0f));
+    g.setColour (Colours::dim);
+    g.drawText (full.upToFirstOccurrenceOf ("  ", false, false), r.removeFromLeft (58), juce::Justification::centredLeft);
+    g.setColour (Colours::text);
+    g.setFont (juce::FontOptions (13.5f));
+    g.drawText (full.fromFirstOccurrenceOf ("  ", false, false), r, juce::Justification::centredLeft, true);
+}
+
+// ============================================================================
 SFTunePlayerEditor::SFTunePlayerEditor (SFTunePlayerProcessor& p)
     : AudioProcessorEditor (&p), proc (p),
       keyboard (p.keyboardState, juce::MidiKeyboardComponent::horizontalKeyboard)
@@ -18,12 +99,65 @@ SFTunePlayerEditor::SFTunePlayerEditor (SFTunePlayerProcessor& p)
     lf.setColour (juce::Slider::rotarySliderFillColourId, Colours::accent);
     lf.setColour (juce::Slider::thumbColourId, Colours::accent);
     lf.setColour (juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
-    lf.setColour (juce::ComboBox::backgroundColourId, Colours::panel);
-    lf.setColour (juce::TextButton::buttonColourId, Colours::panel);
+    lf.setColour (juce::ComboBox::backgroundColourId, Colours::panelHi);
+    lf.setColour (juce::ComboBox::outlineColourId, juce::Colours::transparentBlack);
+    lf.setColour (juce::TextButton::buttonColourId, Colours::panelHi);
+    lf.setColour (juce::ListBox::backgroundColourId, juce::Colours::transparentBlack);
+    lf.setColour (juce::TextEditor::backgroundColourId, Colours::bg);
+    lf.setColour (juce::TextEditor::outlineColourId, Colours::panelHi);
+    lf.setColour (juce::TextEditor::focusedOutlineColourId, Colours::accent);
+    lf.setColour (juce::ScrollBar::thumbColourId, Colours::dim.withAlpha (0.5f));
+    lf.setColour (juce::PopupMenu::backgroundColourId, Colours::panel);
 
-    for (auto* b : { &loadSoundButton, &loadTuningButton, &resetTuningButton }) addAndMakeVisible (*b);
-    loadSoundButton.onClick  = [this] { chooseFile (true); };
-    loadTuningButton.onClick = [this] { chooseFile (false); };
+    // ---- library panel ----
+    for (auto* b : { &folderButton, &rescanButton, &openFileButton, &prevButton, &nextButton }) addAndMakeVisible (*b);
+    folderButton.setColour (juce::TextButton::buttonColourId, Colours::accent.darker (0.45f));
+    folderButton.onClick   = [this] { chooseFolder(); };
+    rescanButton.onClick   = [this] { proc.rescanBrowseFolder(); };
+    openFileButton.onClick = [this] { chooseFile (true); };
+    prevButton.onClick     = [this] { stepFile (-1); };
+    nextButton.onClick     = [this] { stepFile (+1); };
+
+    for (auto* l : { &folderLabel, &countLabel, &presetHeader }) { addAndMakeVisible (*l); l->setColour (juce::Label::textColourId, Colours::dim); }
+    folderLabel.setMinimumHorizontalScale (0.5f);
+    countLabel.setJustificationType (juce::Justification::centred);
+    presetHeader.setText ("PRESETS", juce::dontSendNotification);
+    presetHeader.setFont (juce::FontOptions (11.5f, juce::Font::bold));
+
+    addAndMakeVisible (searchBox);
+    searchBox.setTextToShowWhenEmpty ("Search  (Up / Down to browse, Enter to load)", Colours::dim);
+    searchBox.setFont (juce::FontOptions (14.0f));
+    searchBox.setJustification (juce::Justification::centredLeft);
+    searchBox.setIndents (8, 0);
+    searchBox.setSelectAllWhenFocused (true);
+    searchBox.setColour (juce::TextEditor::textColourId, Colours::text);
+    searchBox.onTextChange = [this] { rebuildFilter(); };
+    searchBox.onNavKey = [this] (const juce::KeyPress& k)
+    {
+        if (k == juce::KeyPress::downKey) { stepFile (+1); return true; }
+        if (k == juce::KeyPress::upKey)   { stepFile (-1); return true; }
+        if (k == juce::KeyPress::returnKey)
+        {
+            if (libraryList.getSelectedRow() < 0 && ! filtered.empty()) libraryList.selectRow (0);
+            else librarySelectionChanged (libraryList.getSelectedRow());
+            return true;
+        }
+        if (k == juce::KeyPress::escapeKey) { searchBox.clear(); rebuildFilter(); return true; }
+        return false;
+    };
+
+    for (auto* lb : { &libraryList, &presetList })
+    {
+        addAndMakeVisible (*lb);
+        lb->setColour (juce::ListBox::outlineColourId, juce::Colours::transparentBlack);
+        lb->setWantsKeyboardFocus (true);
+    }
+    libraryList.setRowHeight (34);
+    presetList.setRowHeight (24);
+
+    // ---- sound / tuning ----
+    for (auto* b : { &loadTuningButton, &resetTuningButton }) addAndMakeVisible (*b);
+    loadTuningButton.onClick  = [this] { chooseFile (false); };
     resetTuningButton.onClick = [this] { proc.resetTuning(); showMessage ("Tuning reset to 12-TET", false); };
 
     for (auto* l : { &soundLabel, &tuningLabel, &statusLabel, &noteInfoLabel })
@@ -32,16 +166,10 @@ SFTunePlayerEditor::SFTunePlayerEditor (SFTunePlayerProcessor& p)
         l->setColour (juce::Label::textColourId, Colours::text);
         l->setMinimumHorizontalScale (0.6f);
     }
+    soundLabel.setFont (juce::FontOptions (16.0f, juce::Font::bold));
     statusLabel.setColour (juce::Label::textColourId, Colours::dim);
     noteInfoLabel.setJustificationType (juce::Justification::centredRight);
-
-    addAndMakeVisible (presetBox);
-    presetBox.setTextWhenNothingSelected ("(no soundfont loaded)");
-    presetBox.onChange = [this]
-    {
-        const int idx = presetBox.getSelectedItemIndex();
-        if (idx >= 0 && idx != proc.getPresetIndex()) proc.selectPreset (idx);
-    };
+    noteInfoLabel.setColour (juce::Label::textColourId, Colours::dim);
 
     setupKnob (attack,  "attack",  "Attack");
     setupKnob (decay,   "decay",   "Decay");
@@ -51,23 +179,40 @@ SFTunePlayerEditor::SFTunePlayerEditor (SFTunePlayerProcessor& p)
     setupKnob (bend,    "bendRange", "Bend Range");
     setupKnob (baseNote, "baseNote", "Scale Base Key");
     setupKnob (baseFreq, "baseFreq", "Base Freq (Hz)");
+    setupKnob (voices,  "voices",  "Voices");
+    setupKnob (glide,   "glideTime", "Glide");
+    glide.slider.setColour (juce::Slider::rotarySliderFillColourId, Colours::accent2);
+    voices.slider.setColour (juce::Slider::rotarySliderFillColourId, Colours::accent2);
 
-    addAndMakeVisible (fileEnvToggle);
-    fileEnvToggle.setColour (juce::ToggleButton::textColourId, Colours::text);
-    fileEnvToggle.setColour (juce::ToggleButton::tickColourId, Colours::accent);
-    fileEnvAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (proc.apvts, "useFileEnv", fileEnvToggle);
+    for (auto* cb : { &glideModeBox, &glideCurveBox }) addAndMakeVisible (*cb);
+    glideModeBox.addItemList ({ "Legato (keys overlap)", "Always" }, 1);
+    glideCurveBox.addItemList ({ "Smooth (S-curve)", "Linear", "Exponential" }, 1);
+    glideModeAttachment  = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (proc.apvts, "glideMode", glideModeBox);
+    glideCurveAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (proc.apvts, "glideCurve", glideCurveBox);
+    for (auto* l : { &glideModeLabel, &glideCurveLabel })
+    {
+        addAndMakeVisible (*l);
+        l->setColour (juce::Label::textColourId, Colours::dim);
+        l->setFont (juce::FontOptions (12.0f));
+    }
+    glideModeLabel.setText ("Glide when", juce::dontSendNotification);
+    glideCurveLabel.setText ("Curve", juce::dontSendNotification);
+
+    for (auto* t : { &fileEnvToggle, &perOctaveToggle })
+    {
+        addAndMakeVisible (*t);
+        t->setColour (juce::ToggleButton::textColourId, Colours::text);
+        t->setColour (juce::ToggleButton::tickColourId, Colours::accent);
+    }
+    fileEnvAttachment   = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (proc.apvts, "useFileEnv", fileEnvToggle);
+    perOctaveAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (proc.apvts, "glidePerOctave", perOctaveToggle);
     fileEnvToggle.onStateChange = [this]
     {
         const bool manual = ! fileEnvToggle.getToggleState();
         for (auto* k : { &attack, &decay, &sustain, &release }) k->slider.setAlpha (manual ? 1.0f : 0.4f);
     };
 
-    addAndMakeVisible (keyboard);
-    keyboard.setAvailableRange (0, 127);
-    keyboard.setLowestVisibleKey (36);
-    keyboard.setKeyWidth (16.0f);
-    proc.keyboardState.addListener (this);
-
+    // ---- update checker ----
     addAndMakeVisible (updateButton);
     addAndMakeVisible (versionLabel);
     versionLabel.setJustificationType (juce::Justification::centredRight);
@@ -79,14 +224,20 @@ SFTunePlayerEditor::SFTunePlayerEditor (SFTunePlayerProcessor& p)
         else updater->checkNow();
     };
     updater->broadcaster.addChangeListener (this);
-    if (updater->getState() == UpdateChecker::State::idle) updater->checkNow();   // once per DAW session
+    if (updater->getState() == UpdateChecker::State::idle) updater->checkNow();
     refreshUpdateUi();
 
-    setResizable (true, true);
-    setResizeLimits (720, 440, 1600, 900);
-    setSize (820, 470);
+    addAndMakeVisible (keyboard);
+    keyboard.setAvailableRange (0, 127);
+    keyboard.setLowestVisibleKey (36);
+    keyboard.setKeyWidth (17.0f);
+    proc.keyboardState.addListener (this);
 
-    showMessage ("Load an SF2 / SFZ instrument, then optionally a SCL / KBM / TUN tuning.", false);
+    setWantsKeyboardFocus (false);
+    setResizable (true, true);
+    setResizeLimits (920, 600, 1800, 1100);
+    setSize (1080, 680);
+
     refreshFromProcessor();
     startTimerHz (15);
 }
@@ -106,50 +257,180 @@ void SFTunePlayerEditor::setupKnob (Knob& k, const juce::String& paramID, const 
     k.label.setText (text, juce::dontSendNotification);
     k.label.setJustificationType (juce::Justification::centred);
     k.label.setColour (juce::Label::textColourId, Colours::dim);
+    k.label.setFont (juce::FontOptions (12.5f));
     k.attachment = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (proc.apvts, paramID, k.slider);
 }
 
+// ============================================================================
+//  Library browsing
+// ============================================================================
+void SFTunePlayerEditor::chooseFolder()
+{
+    auto start = proc.getBrowseFolder().isDirectory() ? proc.getBrowseFolder()
+                                                      : juce::File::getSpecialLocation (juce::File::userDocumentsDirectory);
+    chooser = std::make_unique<juce::FileChooser> ("Choose a folder with SF2 / SFZ files", start);
+    chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectDirectories,
+                          [this] (const juce::FileChooser& fc)
+    {
+        const auto d = fc.getResult();
+        if (d.isDirectory()) { proc.setBrowseFolder (d); searchBox.clear(); searchBox.grabKeyboardFocus(); }
+    });
+}
+
+void SFTunePlayerEditor::rebuildFilter()
+{
+    const auto& files = proc.getLibraryFiles();
+    juce::StringArray words;
+    words.addTokens (searchBox.getText().toLowerCase(), " ", "");
+    words.removeEmptyStrings();
+
+    filtered.clear();
+    for (int i = 0; i < files.size(); ++i)
+    {
+        const auto hay = files.getReference (i).getRelativePathFrom (proc.getBrowseFolder()).toLowerCase();
+        bool ok = true;
+        for (auto& w : words) if (! hay.contains (w)) { ok = false; break; }
+        if (ok) filtered.push_back (i);
+    }
+    libraryList.updateContent();
+    syncLibrarySelection();
+    libraryList.repaint();
+
+    if (proc.isScanning())
+        countLabel.setText ("Scanning...", juce::dontSendNotification);
+    else if (files.isEmpty())
+        countLabel.setText (proc.getBrowseFolder().isDirectory() ? "No SF2 / SFZ here" : "", juce::dontSendNotification);
+    else
+        countLabel.setText (words.isEmpty() ? juce::String (files.size()) + " files"
+                                            : juce::String ((int) filtered.size()) + " / " + juce::String (files.size()),
+                            juce::dontSendNotification);
+}
+
+void SFTunePlayerEditor::syncLibrarySelection()
+{
+    const auto target = proc.isLoading() ? proc.getLoadingFile() : proc.getSoundFile();
+    const auto& files = proc.getLibraryFiles();
+    int row = -1;
+    for (int r = 0; r < (int) filtered.size(); ++r)
+        if (files.getReference (filtered[(size_t) r]) == target) { row = r; break; }
+
+    const juce::ScopedValueSetter<bool> svs (syncingSelection, true);
+    if (row >= 0) { if (libraryList.getSelectedRow() != row) libraryList.selectRow (row); }
+    else libraryList.deselectAllRows();
+}
+
+void SFTunePlayerEditor::librarySelectionChanged (int row)
+{
+    if (syncingSelection || ! juce::isPositiveAndBelow (row, (int) filtered.size())) return;
+    const auto f = proc.getLibraryFiles()[filtered[(size_t) row]];
+    if (f == (proc.isLoading() ? proc.getLoadingFile() : proc.getSoundFile())) return;
+    proc.loadSoundFileAsync (f);
+    libraryList.repaint();
+}
+
+void SFTunePlayerEditor::stepFile (int delta)
+{
+    if (filtered.empty()) return;
+    int row = libraryList.getSelectedRow();
+    row = row < 0 ? (delta > 0 ? 0 : (int) filtered.size() - 1)
+                  : juce::jlimit (0, (int) filtered.size() - 1, row + delta);
+    libraryList.selectRow (row);           // triggers loading via selectedRowsChanged
+    libraryList.scrollToEnsureRowIsOnscreen (row);
+}
+
+void SFTunePlayerEditor::presetSelectionChanged (int row)
+{
+    if (syncingSelection || row < 0 || row == proc.getPresetIndex()) return;
+    proc.selectPreset (row);
+}
+
+// ============================================================================
 void SFTunePlayerEditor::chooseFile (bool soundfont)
 {
-    chooser = std::make_unique<juce::FileChooser> (soundfont ? "Load SoundFont" : "Load Tuning",
-                                                   juce::File::getSpecialLocation (juce::File::userHomeDirectory),
+    auto start = proc.getBrowseFolder().isDirectory() ? proc.getBrowseFolder()
+                                                      : juce::File::getSpecialLocation (juce::File::userHomeDirectory);
+    chooser = std::make_unique<juce::FileChooser> (soundfont ? "Open SoundFont" : "Load Tuning", start,
                                                    soundfont ? "*.sf2;*.sfz" : "*.scl;*.kbm;*.tun");
     chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
                           [this, soundfont] (const juce::FileChooser& fc)
     {
         const auto f = fc.getResult();
         if (f == juce::File()) return;
+        if (soundfont) { proc.loadSoundFileAsync (f); return; }
         juce::String msg;
-        const bool ok = soundfont ? proc.loadSoundFile (f, msg) : proc.loadTuningFile (f, msg);
+        const bool ok = proc.loadTuningFile (f, msg);
         showMessage (msg, ! ok);
         refreshFromProcessor();
     });
 }
 
+bool SFTunePlayerEditor::isInterestedInFileDrag (const juce::StringArray& files)
+{
+    for (auto& path : files)
+    {
+        const juce::File f (path);
+        if (f.isDirectory() || f.hasFileExtension ("sf2;sfz;scl;kbm;tun")) return true;
+    }
+    return false;
+}
+
+void SFTunePlayerEditor::filesDropped (const juce::StringArray& files, int, int)
+{
+    dragHover = false;
+    repaint();
+    for (auto& path : files)
+    {
+        const juce::File f (path);
+        if (f.isDirectory())                     { proc.setBrowseFolder (f); return; }
+        if (f.hasFileExtension ("sf2;sfz"))      { proc.loadSoundFileAsync (f); return; }
+        if (f.hasFileExtension ("scl;kbm;tun"))
+        {
+            juce::String msg;
+            const bool ok = proc.loadTuningFile (f, msg);
+            showMessage (msg, ! ok);
+            return;
+        }
+    }
+}
+
 void SFTunePlayerEditor::showMessage (const juce::String& m, bool error)
 {
     statusLabel.setText (m, juce::dontSendNotification);
-    statusLabel.setColour (juce::Label::textColourId, error ? juce::Colour (0xffe07a6a) : Colours::dim);
+    statusLabel.setColour (juce::Label::textColourId, error ? Colours::error : Colours::dim);
 }
 
 void SFTunePlayerEditor::refreshFromProcessor()
 {
     lastUiCounter = proc.uiChangeCounter.load();
 
-    const auto names = proc.getPresetNames();
-    presetBox.clear (juce::dontSendNotification);
-    for (int i = 0; i < names.size(); ++i) presetBox.addItem (names[i], i + 1);
-    if (! names.isEmpty()) presetBox.setSelectedItemIndex (proc.getPresetIndex(), juce::dontSendNotification);
+    // library
+    const auto folder = proc.getBrowseFolder();
+    folderLabel.setText (folder.isDirectory() ? folder.getFullPathName() : "No folder chosen - click \"Choose Folder...\" or drop a folder here",
+                         juce::dontSendNotification);
+    rebuildFilter();
 
-    const auto sf = proc.getSoundFileName();
-    soundLabel.setText (sf.isEmpty() ? "SoundFont: -" : "SoundFont: " + sf, juce::dontSendNotification);
+    // presets
+    presetNames = proc.getPresetNames();
+    presetList.updateContent();
+    {
+        const juce::ScopedValueSetter<bool> svs (syncingSelection, true);
+        if (! presetNames.isEmpty()) { presetList.selectRow (proc.getPresetIndex()); presetList.scrollToEnsureRowIsOnscreen (proc.getPresetIndex()); }
+        else presetList.deselectAllRows();
+    }
+    presetHeader.setText ("PRESETS" + (presetNames.size() > 0 ? "  (" + juce::String (presetNames.size()) + ")" : juce::String()),
+                          juce::dontSendNotification);
+    presetList.repaint();
+
+    const auto sf = proc.getSoundFile();
+    juce::String title = sf.existsAsFile() ? sf.getFileNameWithoutExtension() : juce::String ("No sound loaded");
+    if (! presetNames.isEmpty() && presetNames.size() > 1)
+        title << "  -  " << presetNames[proc.getPresetIndex()].fromFirstOccurrenceOf ("  ", false, false);
+    soundLabel.setText (title, juce::dontSendNotification);
     tuningLabel.setText ("Tuning: " + proc.getTuningName(), juce::dontSendNotification);
+    showMessage (proc.getStatus(), proc.statusIsError());
 
     const bool scl = proc.tuningUsesBaseNote();
-    baseNote.slider.setEnabled (scl);
-    baseFreq.slider.setEnabled (scl);
-    baseNote.slider.setAlpha (scl ? 1.0f : 0.4f);
-    baseFreq.slider.setAlpha (scl ? 1.0f : 0.4f);
+    for (auto* k : { &baseNote, &baseFreq }) { k->slider.setEnabled (scl); k->slider.setAlpha (scl ? 1.0f : 0.4f); }
     shownNote = -2;
     fileEnvToggle.onStateChange();
 }
@@ -162,7 +443,7 @@ void SFTunePlayerEditor::refreshUpdateUi()
                           juce::dontSendNotification);
     const bool available = st == S::updateAvailable;
     updateButton.setButtonText (available ? "Update now" : "Check updates");
-    updateButton.setColour (juce::TextButton::buttonColourId, available ? Colours::accent.darker (0.3f) : Colours::panel);
+    updateButton.setColour (juce::TextButton::buttonColourId, available ? Colours::accent.darker (0.3f) : Colours::panelHi);
     updateButton.setEnabled (st != S::checking && st != S::downloading && st != S::disabled);
     updateButton.setVisible (st != S::disabled);
     versionLabel.setColour (juce::Label::textColourId, available ? Colours::accent : Colours::dim);
@@ -183,7 +464,7 @@ void SFTunePlayerEditor::timerCallback()
             if (f > 0.0)
             {
                 const double cents = 1200.0 * std::log2 (f / (440.0 * std::pow (2.0, (n - 69) / 12.0)));
-                s << juce::String (f, 3) << " Hz  (" << (cents >= 0 ? "+" : "") << juce::String (cents, 1) << " c vs 12-TET)";
+                s << juce::String (f, 2) << " Hz  (" << (cents >= 0 ? "+" : "") << juce::String (cents, 1) << " c)";
             }
             else s << "unmapped";
             noteInfoLabel.setText (s, juce::dontSendNotification);
@@ -191,61 +472,109 @@ void SFTunePlayerEditor::timerCallback()
     }
 }
 
+// ============================================================================
 void SFTunePlayerEditor::paint (juce::Graphics& g)
 {
     g.fillAll (Colours::bg);
-    auto area = getLocalBounds().reduced (10);
 
     g.setColour (Colours::accent);
     g.setFont (juce::FontOptions (20.0f, juce::Font::bold));
-    g.drawText ("SF Tune Player", area.removeFromTop (28), juce::Justification::centredLeft);
+    g.drawText ("SF Tune Player", getLocalBounds().reduced (12, 8).removeFromTop (28), juce::Justification::centredLeft);
 
-    // panels behind knob groups
-    g.setColour (Colours::panel);
-    auto knobs = getLocalBounds().reduced (10).withTrimmedTop (28 + 8 + 28 + 6 + 28 + 6).withHeight (150);
-    auto left = knobs.removeFromLeft (knobs.getWidth() * 4 / 7).reduced (2);
-    g.fillRoundedRectangle (left.toFloat(), 6.0f);
-    g.fillRoundedRectangle (knobs.reduced (2).toFloat(), 6.0f);
+    drawPanel (g, libPanel, "LIBRARY");
+    drawPanel (g, envPanel, "AMP ENVELOPE");
+    drawPanel (g, playPanel, "PLAY MODE / PORTAMENTO");
+    drawPanel (g, outPanel, "OUTPUT / TUNING");
 
-    g.setColour (Colours::dim);
-    g.setFont (juce::FontOptions (12.0f));
-    g.drawText ("AMP ENVELOPE", left.reduced (8, 4).removeFromTop (14), juce::Justification::left);
-    g.drawText ("OUTPUT / TUNING", knobs.reduced (10, 6).removeFromTop (14), juce::Justification::left);
+    if (libPanel.getHeight() > 0)
+    {
+        // separator above presets
+        g.setColour (Colours::bg);
+        g.fillRect (libPanel.getX() + 10, presetHeader.getY() - 5, libPanel.getWidth() - 20, 1);
+    }
+
+    if (dragHover)
+    {
+        g.setColour (Colours::accent.withAlpha (0.15f));
+        g.fillRect (getLocalBounds());
+        g.setColour (Colours::accent);
+        g.drawRect (getLocalBounds(), 3);
+        g.setFont (juce::FontOptions (22.0f, juce::Font::bold));
+        g.drawText ("Drop a folder, SF2 / SFZ, or SCL / KBM / TUN", getLocalBounds(), juce::Justification::centred);
+    }
 }
 
 void SFTunePlayerEditor::resized()
 {
-    auto area = getLocalBounds().reduced (10);
+    auto area = getLocalBounds().reduced (12, 8);
+
+    // title row
     auto titleRow = area.removeFromTop (28);
-    titleRow.removeFromLeft (150);                       // title text
+    titleRow.removeFromLeft (170);
     updateButton.setBounds (titleRow.removeFromRight (110).reduced (0, 2));
     titleRow.removeFromRight (6);
-    versionLabel.setBounds (titleRow.removeFromRight (260));
+    versionLabel.setBounds (titleRow.removeFromRight (250));
     noteInfoLabel.setBounds (titleRow);
     area.removeFromTop (8);
 
-    auto row1 = area.removeFromTop (28);
-    loadSoundButton.setBounds (row1.removeFromLeft (150));
-    row1.removeFromLeft (8);
-    presetBox.setBounds (row1.removeFromRight (row1.getWidth() / 2));
-    soundLabel.setBounds (row1.withTrimmedRight (8));
-    area.removeFromTop (6);
+    keyboard.setBounds (area.removeFromBottom (92));
+    area.removeFromBottom (8);
 
-    auto row2 = area.removeFromTop (28);
-    loadTuningButton.setBounds (row2.removeFromLeft (170));
-    row2.removeFromLeft (6);
-    resetTuningButton.setBounds (row2.removeFromLeft (64));
-    row2.removeFromLeft (8);
-    tuningLabel.setBounds (row2);
-    area.removeFromTop (6);
+    // ---- left: library ----
+    libPanel = area.removeFromLeft (juce::jlimit (300, 460, getWidth() * 34 / 100));
+    {
+        auto r = libPanel.reduced (10, 8);
+        r.removeFromTop (22);
+        auto row = r.removeFromTop (28);
+        folderButton.setBounds (row.removeFromLeft (row.getWidth() * 45 / 100));
+        row.removeFromLeft (6);
+        rescanButton.setBounds (row.removeFromLeft (row.getWidth() * 40 / 100));
+        row.removeFromLeft (6);
+        openFileButton.setBounds (row);
+        r.removeFromTop (4);
+        folderLabel.setBounds (r.removeFromTop (20));
+        r.removeFromTop (2);
+        searchBox.setBounds (r.removeFromTop (28));
+        r.removeFromTop (6);
 
-    auto knobs = area.removeFromTop (150);
-    auto left = knobs.removeFromLeft (knobs.getWidth() * 4 / 7).reduced (8, 6);
-    auto right = knobs.reduced (8, 6);
+        auto presetArea = r.removeFromBottom (juce::jlimit (120, 240, r.getHeight() * 35 / 100));
+        auto nav = r.removeFromBottom (28);
+        r.removeFromBottom (4);
+        libraryList.setBounds (r);
+        prevButton.setBounds (nav.removeFromLeft (80));
+        nextButton.setBounds (nav.removeFromRight (80));
+        countLabel.setBounds (nav);
 
-    left.removeFromTop (14);
-    fileEnvToggle.setBounds (left.removeFromBottom (22));
-    right.removeFromTop (14);
+        presetArea.removeFromTop (10);
+        presetHeader.setBounds (presetArea.removeFromTop (18));
+        presetList.setBounds (presetArea);
+    }
+    area.removeFromLeft (10);
+
+    // ---- right ----
+    auto right = area;
+    soundLabel.setBounds (right.removeFromTop (26));
+    right.removeFromTop (4);
+    auto tunRow = right.removeFromTop (28);
+    loadTuningButton.setBounds (tunRow.removeFromLeft (180));
+    tunRow.removeFromLeft (6);
+    resetTuningButton.setBounds (tunRow.removeFromLeft (64));
+    tunRow.removeFromLeft (10);
+    tuningLabel.setBounds (tunRow);
+    right.removeFromTop (8);
+
+    statusLabel.setBounds (right.removeFromBottom (22));
+    right.removeFromBottom (6);
+
+    const int panelH = (right.getHeight() - 8) * 56 / 100;
+    auto top = right.removeFromTop (panelH);
+    right.removeFromTop (8);
+    auto bottom = right;
+
+    envPanel  = top.removeFromLeft (top.getWidth() / 2 - 4);
+    top.removeFromLeft (8);
+    playPanel = top;
+    outPanel  = bottom;
 
     auto place = [] (juce::Rectangle<int> r, std::initializer_list<Knob*> ks)
     {
@@ -253,15 +582,35 @@ void SFTunePlayerEditor::resized()
         for (auto* k : ks)
         {
             auto cell = r.removeFromLeft (w);
-            k->label.setBounds (cell.removeFromTop (16));
+            k->label.setBounds (cell.removeFromTop (18));
             k->slider.setBounds (cell);
         }
     };
-    place (left, { &attack, &decay, &sustain, &release });
-    place (right, { &gain, &bend, &baseNote, &baseFreq });
 
-    area.removeFromTop (6);
-    statusLabel.setBounds (area.removeFromTop (22));
-    area.removeFromTop (4);
-    keyboard.setBounds (area);
+    {
+        auto r = envPanel.reduced (10, 8);
+        r.removeFromTop (20);
+        fileEnvToggle.setBounds (r.removeFromBottom (24));
+        place (r, { &attack, &decay, &sustain, &release });
+    }
+    {
+        auto r = playPanel.reduced (10, 8);
+        r.removeFromTop (20);
+        auto knobs = r.removeFromLeft (r.getWidth() * 48 / 100);
+        place (knobs, { &voices, &glide });
+        r.removeFromLeft (8);
+        r = r.withSizeKeepingCentre (r.getWidth(), juce::jmin (r.getHeight(), 140));
+        glideModeLabel.setBounds (r.removeFromTop (18));
+        glideModeBox.setBounds (r.removeFromTop (26));
+        r.removeFromTop (8);
+        glideCurveLabel.setBounds (r.removeFromTop (18));
+        glideCurveBox.setBounds (r.removeFromTop (26));
+        r.removeFromTop (8);
+        perOctaveToggle.setBounds (r.removeFromTop (24));
+    }
+    {
+        auto r = outPanel.reduced (10, 8);
+        r.removeFromTop (20);
+        place (r, { &gain, &bend, &baseNote, &baseFreq });
+    }
 }

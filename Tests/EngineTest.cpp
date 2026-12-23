@@ -59,6 +59,30 @@ static void checkTrue (const char* what, bool cond, const juce::String& detail =
     std::printf ("%s %s %s\n", cond ? "[OK]  " : "[FAIL]", what, detail.toRawUTF8());
 }
 
+struct Ev { double t; juce::MidiMessage m; };
+static juce::AudioBuffer<float> renderEvents (SynthEngine& e, double sr, double totalSec, std::vector<Ev> evs)
+{
+    const int total = (int) (sr * totalSec), block = 256;
+    juce::AudioBuffer<float> out (2, total), tmp (2, block);
+    for (int pos = 0; pos < total; pos += block)
+    {
+        const int n = std::min (block, total - pos);
+        tmp.setSize (2, n, false, false, true);
+        juce::MidiBuffer m;
+        for (auto& ev : evs)
+        {
+            const int at = (int) (ev.t * sr);
+            if (at >= pos && at < pos + n) m.addEvent (ev.m, at - pos);
+        }
+        e.render (tmp, m);
+        for (int c = 0; c < 2; ++c) out.copyFrom (c, pos, tmp, c, 0, n);
+    }
+    return out;
+}
+static juce::MidiMessage on (int n)  { return juce::MidiMessage::noteOn (1, n, (juce::uint8) 100); }
+static juce::MidiMessage off (int n) { return juce::MidiMessage::noteOff (1, n); }
+static double hz (int key) { return 440.0 * std::pow (2.0, (key - 69) / 12.0); }
+
 int main (int argc, char** argv)
 {
     const juce::File dir (argc > 1 ? juce::String (argv[1]) : juce::File::getCurrentWorkingDirectory().getFullPathName());
@@ -166,6 +190,59 @@ int main (int argc, char** argv)
         e.setParams (p);
         e.setTuning (TuningLoader::fromScala (s, k));
         check ("SFZ + 19-EDO key 61", measureNote (61), base * std::pow (2.0, (60 - 57) / 12.0) * std::pow (2.0, 1.0 / 19.0));
+    }
+
+    // ---------------- Portamento / voices ----------------
+    {
+        e.setBank (sf2, 0);
+        e.setTuning (TuningTable::equalTemperament());
+        auto f = [&] (const juce::AudioBuffer<float>& b, double a, double z) { return measureFreq (b, sr, (int) (a * sr), (int) (z * sr)); };
+
+        EngineParams g = p; g.maxPoly = 1; g.glideTime = 0.2f; g.glideMode = EngineParams::GlideMode::legato;
+        e.setParams (g);
+        auto b = renderEvents (e, sr, 1.6, { { 0.0, on (60) }, { 0.5, on (72) }, { 1.0, off (72) }, { 1.5, off (60) } });
+        check ("Mono: first note C4 before glide", f (b, 0.2, 0.48), hz (60));
+        const double mid = f (b, 0.58, 0.62);
+        checkTrue ("Mono legato glide: halfway pitch between C4 and C5", mid > hz (60) * 1.2 && mid < hz (72) * 0.85, juce::String (mid, 2) + " Hz");
+        check ("Mono legato glide: arrives at C5", f (b, 0.75, 0.98), hz (72));
+        check ("Mono: release C5 while C4 held -> glides back to C4", f (b, 1.25, 1.48), hz (60));
+        {
+            // pitch must move monotonically (no jumps) during the glide: check 10 ms windows
+            double prev = 0; bool mono = true;
+            for (double t = 0.51; t < 0.70; t += 0.01) { const double x = f (b, t, t + 0.012); if (prev > 0 && x < prev - 1.0) mono = false; prev = x; }
+            checkTrue ("Mono legato glide is smooth/monotonic", mono);
+        }
+        // legato: the envelope is not restarted (no dip in level around the second note-on)
+        checkTrue ("Mono legato: no retrigger dip", rms (b, (int) (0.50 * sr), (int) (0.52 * sr)) > 0.8f * rms (b, (int) (0.40 * sr), (int) (0.42 * sr)));
+
+        // legato mode: detached notes do NOT glide
+        auto d = renderEvents (e, sr, 1.0, { { 0.0, on (60) }, { 0.3, off (60) }, { 0.4, on (72) }, { 0.95, off (72) } });
+        check ("Legato mode: separate notes jump (no glide)", f (d, 0.41, 0.45), hz (72));
+        // always mode: detached notes DO glide
+        g.glideMode = EngineParams::GlideMode::always; e.setParams (g);
+        auto a = renderEvents (e, sr, 1.0, { { 0.0, on (60) }, { 0.3, off (60) }, { 0.4, on (72) }, { 0.95, off (72) } });
+        checkTrue ("Always mode: separate notes glide", f (a, 0.42, 0.46) < hz (72) * 0.9, juce::String (f (a, 0.42, 0.46), 2));
+        check ("Always mode: arrives", f (a, 0.7, 0.9), hz (72));
+
+        // poly with glide (Always): new chord voice starts from last pitch
+        g.maxPoly = 8; e.setParams (g);
+        auto pg = renderEvents (e, sr, 1.0, { { 0.0, on (69) }, { 0.3, off (69) }, { 0.35, on (81) }, { 0.95, off (81) } });
+        check ("Poly glide arrives at A5", f (pg, 0.7, 0.9), 880.0);
+
+        // polyphony limit: 3 notes with maxPoly 2 -> oldest is cut
+        g.glideTime = 0.0f; g.maxPoly = 2; e.setParams (g);
+        renderEvents (e, sr, 0.3, { { 0.0, on (60) }, { 0.05, on (64) }, { 0.1, on (67) } });
+        checkTrue ("Voices=2: only 2 notes sounding after 3 key presses", e.activeVoiceCount() == 2, juce::String (e.activeVoiceCount()));
+        e.allNotesOff (true);
+
+        // microtonal glide (19-EDO): ends exactly on the tuned pitch
+        ScalaScale s19; s19.parse (dir.getChildFile ("19edo.scl").loadFileAsString(), err);
+        KeyboardMapping k; e.setTuning (TuningLoader::fromScala (s19, k));
+        g.maxPoly = 1; g.glideTime = 0.1f; g.glideMode = EngineParams::GlideMode::legato; e.setParams (g);
+        auto m19 = renderEvents (e, sr, 0.8, { { 0.0, on (60) }, { 0.2, on (65) }, { 0.75, off (65) }, { 0.76, off (60) } });
+        check ("19-EDO glide C4 -> key 65 (+5 steps)", f (m19, 0.45, 0.7), 261.6255653 * std::pow (2.0, 5.0 / 19.0));
+        e.setTuning (TuningTable::equalTemperament());
+        e.setParams (p);
     }
 
     // ---------------- Updater ----------------

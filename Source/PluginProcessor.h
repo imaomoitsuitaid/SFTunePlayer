@@ -1,6 +1,33 @@
 #pragma once
 #include <juce_audio_processors/juce_audio_processors.h>
 #include "SynthEngine.h"
+#include <functional>
+
+// Runs only the most recently posted job (older pending jobs are dropped).
+class LatestJobThread : private juce::Thread
+{
+public:
+    explicit LatestJobThread (const juce::String& name) : juce::Thread (name) {}
+    ~LatestJobThread() override { signalThreadShouldExit(); notify(); stopThread (10000); }
+    void post (std::function<void()> job)
+    {
+        { const juce::ScopedLock sl (lock); pending = std::move (job); }
+        if (! isThreadRunning()) startThread();
+        notify();
+    }
+private:
+    void run() override
+    {
+        while (! threadShouldExit())
+        {
+            std::function<void()> job;
+            { const juce::ScopedLock sl (lock); std::swap (job, pending); }
+            if (job) job(); else wait (-1);
+        }
+    }
+    juce::CriticalSection lock;
+    std::function<void()> pending;
+};
 
 class SFTunePlayerProcessor : public juce::AudioProcessor, private juce::Timer
 {
@@ -32,7 +59,20 @@ public:
     void setStateInformation (const void* data, int sizeInBytes) override;
 
     // ---- called from the editor (message thread) ----
-    bool loadSoundFile (const juce::File& f, juce::String& message);
+    bool loadSoundFile (const juce::File& f, juce::String& message);      // synchronous
+    void loadSoundFileAsync (const juce::File& f, int preset = 0);          // background; result via getStatus()
+    bool isLoading() const { return loading.load(); }
+    juce::File getSoundFile() const { return soundFile; }
+    juce::File getLoadingFile() const { return loadingFile; }
+    const juce::String& getStatus() const { return status; }
+    bool statusIsError() const { return statusError; }
+
+    // ---- library browser ----
+    void setBrowseFolder (const juce::File& folder);
+    void rescanBrowseFolder() { setBrowseFolder (browseFolder); }
+    juce::File getBrowseFolder() const { return browseFolder; }
+    const juce::Array<juce::File>& getLibraryFiles() const { return libraryFiles; }
+    bool isScanning() const { return scanning; }
     bool loadTuningFile (const juce::File& f, juce::String& message);
     void resetTuning();
     void selectPreset (int index);
@@ -69,6 +109,22 @@ private:
     bool scalaHasKbm = false;
     TuningTable tuning = TuningTable::equalTemperament();
     int lastBaseNote = -1; double lastBaseFreq = -1.0;
+
+    void installBank (std::shared_ptr<SoundBank> newBank, const juce::File& f, int preset, const juce::String& warnings);
+    std::shared_ptr<std::atomic<bool>> alive = std::make_shared<std::atomic<bool>> (true);
+    std::atomic<bool> loading { false };
+    std::atomic<int>  loadRequestId { 0 };
+    juce::File loadingFile;
+    juce::String status { "Choose a folder or open an SF2 / SFZ file" };
+    bool statusError = false;
+
+    juce::File browseFolder;
+    juce::Array<juce::File> libraryFiles;
+    bool scanning = false;
+    std::atomic<int> scanRequestId { 0 };
+
+    // declared last: destroyed first, so no job runs while members are torn down
+    LatestJobThread loader { "SFTunePlayer loader" }, scanner { "SFTunePlayer scanner" };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (SFTunePlayerProcessor)
 };

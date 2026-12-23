@@ -5,7 +5,9 @@ namespace ID
 {
     static const juce::String useFileEnv = "useFileEnv", attack = "attack", decay = "decay", sustain = "sustain",
                               release = "release", gain = "gain", bendRange = "bendRange",
-                              baseNote = "baseNote", baseFreq = "baseFreq";
+                              baseNote = "baseNote", baseFreq = "baseFreq",
+                              voices = "voices", glideTime = "glideTime", glideMode = "glideMode",
+                              glideCurve = "glideCurve", glidePerOctave = "glidePerOctave";
 }
 
 juce::AudioProcessorValueTreeState::ParameterLayout SFTunePlayerProcessor::createLayout()
@@ -31,6 +33,19 @@ juce::AudioProcessorValueTreeState::ParameterLayout SFTunePlayerProcessor::creat
                      AudioParameterIntAttributes().withStringFromValueFunction ([] (int v, int) { return MidiMessage::getMidiNoteName (v, true, true, 4) + " (" + String (v) + ")"; })));
     p.push_back (std::make_unique<AudioParameterFloat> (ParameterID { ID::baseFreq, 1 }, "Scale Base Frequency",
                      NormalisableRange<float> (8.0f, 2000.0f, 0.001f, 0.3f), 261.6256f, AudioParameterFloatAttributes().withLabel ("Hz")));
+
+    // ---- play mode / portamento ----
+    p.push_back (std::make_unique<AudioParameterInt> (ParameterID { ID::voices, 1 }, "Voices", 1, 64, 32,
+                     AudioParameterIntAttributes().withStringFromValueFunction ([] (int v, int) { return v == 1 ? String ("Mono") : String (v); })));
+    {
+        NormalisableRange<float> r (0.0f, 5.0f, 0.0f); r.setSkewForCentre (0.3f);
+        p.push_back (std::make_unique<AudioParameterFloat> (ParameterID { ID::glideTime, 1 }, "Glide Time", r, 0.0f,
+                         AudioParameterFloatAttributes().withLabel ("s").withStringFromValueFunction ([] (float v, int)
+                         { return v < 0.0005f ? String ("Off") : v < 1.0f ? String (v * 1000.0f, 0) + " ms" : String (v, 2) + " s"; })));
+    }
+    p.push_back (std::make_unique<AudioParameterChoice> (ParameterID { ID::glideMode, 1 },  "Glide Mode",  StringArray { "Legato", "Always" }, 0));
+    p.push_back (std::make_unique<AudioParameterChoice> (ParameterID { ID::glideCurve, 1 }, "Glide Curve", StringArray { "Smooth", "Linear", "Exponential" }, 0));
+    p.push_back (std::make_unique<AudioParameterBool>   (ParameterID { ID::glidePerOctave, 1 }, "Glide Time per Octave", false));
     return { p.begin(), p.end() };
 }
 
@@ -41,7 +56,11 @@ SFTunePlayerProcessor::SFTunePlayerProcessor()
     startTimerHz (10);
 }
 
-SFTunePlayerProcessor::~SFTunePlayerProcessor() { stopTimer(); }
+SFTunePlayerProcessor::~SFTunePlayerProcessor()
+{
+    alive->store (false);
+    stopTimer();
+}
 
 bool SFTunePlayerProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
 {
@@ -65,6 +84,13 @@ EngineParams SFTunePlayerProcessor::readParams() const
     p.release = apvts.getRawParameterValue (ID::release)->load();
     p.gainDb  = apvts.getRawParameterValue (ID::gain)->load();
     p.bendRangeSemis = apvts.getRawParameterValue (ID::bendRange)->load();
+    p.maxPoly   = juce::jlimit (1, 64, (int) apvts.getRawParameterValue (ID::voices)->load());
+    p.glideTime = apvts.getRawParameterValue (ID::glideTime)->load();
+    if (p.glideTime < 0.0005f) p.glideTime = 0.0f;
+    p.glideMode  = apvts.getRawParameterValue (ID::glideMode)->load() > 0.5f ? EngineParams::GlideMode::always : EngineParams::GlideMode::legato;
+    const int curve = (int) apvts.getRawParameterValue (ID::glideCurve)->load();
+    p.glideCurve = curve == 1 ? EngineParams::GlideCurve::linear : curve == 2 ? EngineParams::GlideCurve::exponential : EngineParams::GlideCurve::smooth;
+    p.glideTimePerOctave = apvts.getRawParameterValue (ID::glidePerOctave)->load() > 0.5f;
     return p;
 }
 
@@ -87,26 +113,92 @@ void SFTunePlayerProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce
 }
 
 // ---------------------------------------------------------------------------
+void SFTunePlayerProcessor::installBank (std::shared_ptr<SoundBank> newBank, const juce::File& f, int preset, const juce::String& warnings)
+{
+    {
+        const juce::ScopedLock sl (engineLock);
+        engine.setBank (newBank, preset);
+        bank = newBank;
+        soundFile = f;
+        presetIndex = engine.getPresetIndex();
+    }
+    int regions = 0;
+    for (auto& p : newBank->presets) regions += (int) p.regions.size();
+    status = f.getFileName() + "  -  " + juce::String ((int) newBank->presets.size()) + " preset(s), "
+           + juce::String (regions) + " region(s)" + (warnings.isNotEmpty() ? "  /  " + warnings : juce::String());
+    statusError = false;
+    ++uiChangeCounter;
+    updateHostDisplay (ChangeDetails().withProgramChanged (true));
+}
+
 bool SFTunePlayerProcessor::loadSoundFile (const juce::File& f, juce::String& message)
 {
     juce::String err;
     auto newBank = SoundBankLoader::load (f, err);
-    if (newBank == nullptr) { message = "Load failed: " + err; return false; }
-
-    {
-        const juce::ScopedLock sl (engineLock);
-        engine.setBank (newBank, 0);
-        bank = newBank;
-        soundFile = f;
-        presetIndex = 0;
-    }
-    int regions = 0;
-    for (auto& p : newBank->presets) regions += (int) p.regions.size();
-    message = f.getFileName() + ": " + juce::String ((int) newBank->presets.size()) + " preset(s), "
-            + juce::String (regions) + " region(s)" + (err.isNotEmpty() ? "  /  " + err : juce::String());
-    ++uiChangeCounter;
-    updateHostDisplay (ChangeDetails().withProgramChanged (true));
+    if (newBank == nullptr) { message = status = "Load failed: " + f.getFileName() + " - " + err; statusError = true; ++uiChangeCounter; return false; }
+    installBank (newBank, f, 0, err);
+    message = status;
     return true;
+}
+
+void SFTunePlayerProcessor::loadSoundFileAsync (const juce::File& f, int preset)
+{
+    const int id = ++loadRequestId;
+    loadingFile = f;
+    loading = true;
+    status = "Loading " + f.getFileName() + " ...";
+    statusError = false;
+    ++uiChangeCounter;
+
+    loader.post ([this, f, preset, id, alive = alive]
+    {
+        if (id != loadRequestId.load()) return;              // a newer request already exists
+        juce::String err;
+        auto newBank = SoundBankLoader::load (f, err);
+        juce::MessageManager::callAsync ([this, f, preset, id, alive, newBank, err]
+        {
+            if (! alive->load() || id != loadRequestId.load()) return;   // superseded or plugin closed
+            loading = false;
+            if (newBank == nullptr)
+            {
+                status = "Load failed: " + f.getFileName() + " - " + err;
+                statusError = true;
+                ++uiChangeCounter;
+                return;
+            }
+            installBank (newBank, f, preset, err);
+        });
+    });
+}
+
+void SFTunePlayerProcessor::setBrowseFolder (const juce::File& folder)
+{
+    browseFolder = folder;
+    const int id = ++scanRequestId;
+    if (! folder.isDirectory()) { libraryFiles.clear(); scanning = false; ++uiChangeCounter; return; }
+    scanning = true;
+    ++uiChangeCounter;
+
+    scanner.post ([this, folder, id, alive = alive]
+    {
+        juce::Array<juce::File> found;
+        for (const auto& entry : juce::RangedDirectoryIterator (folder, true, "*.sf2;*.sfz;*.SF2;*.SFZ", juce::File::findFiles))
+        {
+            found.addIfNotAlreadyThere (entry.getFile());
+            if (found.size() >= 20000 || id != scanRequestId.load()) break;
+        }
+        std::sort (found.begin(), found.end(), [&folder] (const juce::File& a, const juce::File& b)
+        {
+            return a.getRelativePathFrom (folder).compareNatural (b.getRelativePathFrom (folder)) < 0;
+        });
+        juce::MessageManager::callAsync ([this, id, alive, found]
+        {
+            if (! alive->load() || id != scanRequestId.load()) return;
+            libraryFiles = found;
+            scanning = false;
+            ++uiChangeCounter;
+        });
+    });
 }
 
 void SFTunePlayerProcessor::selectPreset (int index)
@@ -241,6 +333,7 @@ void SFTunePlayerProcessor::getStateInformation (juce::MemoryBlock& destData)
     state.setProperty ("soundFile", soundFile.getFullPathName(), nullptr);
     state.setProperty ("preset", presetIndex.load(), nullptr);
     state.setProperty ("tuningFile", tuningFile.getFullPathName(), nullptr);
+    state.setProperty ("browseFolder", browseFolder.getFullPathName(), nullptr);
     state.setProperty ("kbmFile", tuningKind == TuningKind::scala ? kbmFile.getFullPathName() : juce::String(), nullptr);
     if (auto xml = state.createXml()) copyXmlToBinary (*xml, destData);
 }
@@ -253,6 +346,8 @@ void SFTunePlayerProcessor::setStateInformation (const void* data, int sizeInByt
     apvts.replaceState (state);
 
     juce::String msg;
+    const juce::File bf (state.getProperty ("browseFolder").toString());
+    if (bf.isDirectory()) setBrowseFolder (bf);
     const juce::File sf (state.getProperty ("soundFile").toString());
     if (sf.existsAsFile() && loadSoundFile (sf, msg))
         selectPreset ((int) state.getProperty ("preset", 0));

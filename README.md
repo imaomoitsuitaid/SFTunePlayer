@@ -10,6 +10,9 @@
 | **SFZ** | `<control> <global> <master> <group> <region>`、`#define` / `#include`、`default_path`、音名表記（`c#4` など）。主なオペコード：`sample lokey hikey key pitch_keycenter lovel hivel tune transpose pitch_keytrack volume amplitude pan offset end loop_mode loop_start loop_end ampeg_* trigger=release group off_by`。WAV / AIFF / FLAC / Ogg を読み込み、WAV に埋め込まれたループ点も使います |
 | **ADSR** | Attack / Decay / Sustain / Release のつまみ。「Use envelope from file」をオンにすると SF2/SFZ ファイルに書かれたエンベロープを使います |
 | **微分音** | **.scl**（Scala：セント値・比率の両方）、**.kbm**（キーボードマッピング）、**.tun**（AnaMark：`[Tuning]` と `[Exact Tuning]`）。全 128 キーそれぞれに任意の周波数を割り当てられます |
+| **ライブラリブラウザ** | 「Choose Folder...」でフォルダを選ぶと、サブフォルダまで含めた SF2 / SFZ を一覧表示します。クリックするか、↑↓キーで選ぶだけで読み込みます（読み込みは裏で行うので、キーを押しっぱなしにしても固まりません）。検索欄で絞り込み（スペース区切りで複数語）、「< Prev / Next >」で前後のファイルへ移動、下の PRESETS で SF2 内のプリセットを選択。フォルダやファイルはウィンドウにドラッグ＆ドロップでも開けます |
+| **ポルタメント** | Glide（0〜5 秒）、Glide when（Legato：前の鍵盤を押したままのときだけ / Always：毎回）、Curve（Smooth / Linear / Exponential）、Time per octave。微分音のチューニングでも、到達する音程は音律どおりです |
+| **同時発音数** | Voices（1〜64）。1 にするとモノになり、鍵盤を重ねて弾くと音を切らずに次の音へ滑ります。後から押した鍵盤を離すと、まだ押している鍵盤の音へ戻ります |
 | その他 | ピッチベンド（幅 0〜48 半音）、サスティンペダル、CC7/CC11、最大 96 ボイス、4 点 Hermite 補間。読み込んだファイルのパスは DAW のプロジェクトに保存されます |
 
 ### チューニングの扱い

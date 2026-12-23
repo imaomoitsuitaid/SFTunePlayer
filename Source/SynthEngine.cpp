@@ -1,9 +1,11 @@
 #include "SynthEngine.h"
 #include <cmath>
+#include <algorithm>
 
 void SynthEngine::prepare (double sr)
 {
     sampleRate = sr > 0 ? sr : 44100.0;
+    noteStack.reserve (128);
     allNotesOff (true);
 }
 
@@ -28,7 +30,11 @@ void SynthEngine::setTuning (const TuningTable& t)
     tuning = t;
     for (auto& v : voices)
         if (v.active && tuning.isMapped (v.note))
-            v.baseSemis = (tuning.semitones (v.note) - v.region->rootKey) * v.region->keyTrack + v.region->tuneCents / 100.0;
+        {
+            v.pitch = v.glideTo = tuning.semitones (v.note);
+            v.gliding = false;
+        }
+    hasLastPitch = false;   // old pitch is in the previous tuning's units
 }
 
 void SynthEngine::allNotesOff (bool immediate)
@@ -40,6 +46,7 @@ void SynthEngine::allNotesOff (bool immediate)
         else enterRelease (v);
     }
     sustainPedal = false;
+    noteStack.clear();
 }
 
 int SynthEngine::activeVoiceCount() const
@@ -101,6 +108,47 @@ void SynthEngine::noteOn (int ch, int note, int vel)
     if (bank == nullptr || bank->presets.empty() || ! tuning.isMapped (note)) return;
     lastVelocity[(size_t) note] = vel;
     const auto& preset = bank->presets[(size_t) presetIndex];
+    const double newPitch = tuning.semitones (note);
+    const bool mono = params.maxPoly <= 1;
+
+    bool anotherKeyHeld = false;
+    for (auto& v : voices) if (isHeld (v)) { anotherKeyHeld = true; break; }
+
+    noteStack.erase (std::remove (noteStack.begin(), noteStack.end(), note), noteStack.end());
+    noteStack.push_back (note);
+
+    // ---- mono legato: keep the sounding voices and slide them to the new key ----
+    if (mono && anotherKeyHeld)
+    {
+        retargetHeldVoices (note);
+        lastPitch = newPitch; hasLastPitch = true;
+        return;
+    }
+
+    // ---- voice (note) limit ----
+    if (mono)
+    {
+        for (auto& v : voices)
+            if (v.active && ! v.isReleaseTrigger && v.stage != Voice::release) enterRelease (v, true);
+    }
+    else
+    {
+        for (;;)
+        {
+            int held = 0; const Voice* oldest = nullptr;
+            std::array<bool, 128> counted {};
+            for (auto& v : voices)
+                if (isHeld (v) && v.note != note)
+                {
+                    if (! counted[(size_t) v.note]) { counted[(size_t) v.note] = true; ++held; }
+                    if (oldest == nullptr || v.startOrder < oldest->startOrder) oldest = &v;
+                }
+            if (held < params.maxPoly || oldest == nullptr) break;
+            const int victim = oldest->note;
+            for (auto& v : voices)
+                if (isHeld (v) && v.note == victim) enterRelease (v, true);
+        }
+    }
 
     // exclusive classes / off_by: silence voices cut by any region about to start
     for (const auto& r : preset.regions)
@@ -117,13 +165,52 @@ void SynthEngine::noteOn (int ch, int note, int vel)
         if (v.active && v.note == note && v.channel == ch && ! v.isReleaseTrigger && v.stage != Voice::release)
             enterRelease (v, true);
 
+    // portamento from the previous note
+    double from = -1.0;
+    if (params.glideTime > 0.0f && hasLastPitch
+        && (params.glideMode == EngineParams::GlideMode::always || anotherKeyHeld))
+        from = lastPitch;
+
     for (const auto& r : preset.regions)
         if (r.trigger == Trigger::attack && note >= r.loKey && note <= r.hiKey && vel >= r.loVel && vel <= r.hiVel)
-            startVoice (r, ch, note, vel, false);
+            startVoice (r, ch, note, vel, false, from);
+
+    lastPitch = newPitch; hasLastPitch = true;
+}
+
+void SynthEngine::retargetHeldVoices (int newNote)
+{
+    const double target = tuning.semitones (newNote);
+    for (auto& v : voices)
+    {
+        if (! isHeld (v)) continue;
+        v.note = newNote;
+        v.keyDown = true;
+        v.sustainedByPedal = false;
+        if (params.glideTime > 0.0f) startGlide (v, v.pitch, target);
+        else { v.pitch = v.glideTo = target; v.gliding = false; }
+    }
 }
 
 void SynthEngine::noteOff (int ch, int note)
 {
+    const bool wasTop = ! noteStack.empty() && noteStack.back() == note;
+    noteStack.erase (std::remove (noteStack.begin(), noteStack.end(), note), noteStack.end());
+
+    // mono: releasing the sounding key while others are still held glides back to the last held key
+    if (params.maxPoly <= 1 && wasTop && ! noteStack.empty())
+    {
+        const int back = noteStack.back();
+        bool any = false;
+        for (auto& v : voices) if (isHeld (v) && v.note == note) { any = true; break; }
+        if (any && tuning.isMapped (back))
+        {
+            retargetHeldVoices (back);
+            lastPitch = tuning.semitones (back);
+            return;
+        }
+    }
+
     for (auto& v : voices)
     {
         if (! v.active || v.note != note || v.channel != ch || ! v.keyDown || v.isReleaseTrigger) continue;
@@ -139,7 +226,38 @@ void SynthEngine::noteOff (int ch, int note)
             startVoice (r, ch, note, vel, true);
 }
 
-void SynthEngine::startVoice (const Region& r, int ch, int note, int vel, bool releaseTrig)
+void SynthEngine::startGlide (Voice& v, double fromPitch, double toPitch)
+{
+    const double dist = std::abs (toPitch - fromPitch);
+    double dur = params.glideTime;
+    if (params.glideTimePerOctave) dur *= dist / 12.0;
+    if (dur * sampleRate < 1.0 || dist < 1.0e-6) { v.pitch = v.glideTo = toPitch; v.gliding = false; return; }
+    v.glideFrom = fromPitch;
+    v.glideTo = toPitch;
+    v.glideT = 0.0;
+    v.glideStep = 1.0 / (dur * sampleRate);
+    v.pitch = fromPitch;
+    v.gliding = true;
+}
+
+double SynthEngine::glideShape (double t) const
+{
+    switch (params.glideCurve)
+    {
+        case EngineParams::GlideCurve::linear:      return t;
+        case EngineParams::GlideCurve::exponential: return (1.0 - std::exp (-5.0 * t)) / (1.0 - std::exp (-5.0));
+        case EngineParams::GlideCurve::smooth:
+        default:                                    return t * t * t * (t * (t * 6.0 - 15.0) + 10.0);   // smootherstep
+    }
+}
+
+double SynthEngine::voiceSemis (const Voice& v) const
+{
+    return (v.pitch - v.region->rootKey) * v.region->keyTrack + v.region->tuneCents / 100.0
+         + pitchBend * params.bendRangeSemis;
+}
+
+void SynthEngine::startVoice (const Region& r, int ch, int note, int vel, bool releaseTrig, double glideFromPitch)
 {
     if (r.sample == nullptr || r.sample->length() == 0) return;
 
@@ -164,7 +282,8 @@ void SynthEngine::startVoice (const Region& r, int ch, int note, int vel, bool r
     v.isReleaseTrigger = releaseTrig;
     v.pos = (double) r.start;
     v.startOrder = ++voiceCounter;
-    v.baseSemis = (tuning.semitones (note) - r.rootKey) * r.keyTrack + r.tuneCents / 100.0;
+    v.pitch = v.glideTo = tuning.semitones (note);
+    if (glideFromPitch >= 0.0) startGlide (v, glideFromPitch, v.pitch);
 
     const float velGain = std::pow ((float) vel / 127.0f, 2.0f);
     const float g = r.gain * velGain;
@@ -201,8 +320,7 @@ void SynthEngine::enterRelease (Voice& v, bool fast)
 
 double SynthEngine::pitchIncrement (const Voice& v) const
 {
-    const double semis = v.baseSemis + pitchBend * params.bendRangeSemis;
-    return std::pow (2.0, semis / 12.0) * v.region->sample->sampleRate / sampleRate;
+    return std::exp2 (voiceSemis (v) / 12.0) * v.region->sample->sampleRate / sampleRate;
 }
 
 float SynthEngine::readSample (const Voice& v, int ch, int64_t i) const
@@ -220,7 +338,7 @@ void SynthEngine::renderVoice (Voice& v, float* L, float* R, int n)
 {
     const auto& r = *v.region;
     const int nch = r.sample->numChannels();
-    const double inc = pitchIncrement (v);
+    double inc = pitchIncrement (v);
     const float dt = 1.0f / (float) sampleRate;
     const float master = juce::Decibels::decibelsToGain (params.gainDb) * cc7 * cc11;
 
@@ -283,6 +401,15 @@ void SynthEngine::renderVoice (Voice& v, float* L, float* R, int n)
         R[s] += out[1] * v.gainR * amp;
 
         v.pos += inc;
+
+        // ---- portamento: advance the glide and update the playback rate ----
+        if (v.gliding)
+        {
+            v.glideT += v.glideStep;
+            if (v.glideT >= 1.0) { v.glideT = 1.0; v.gliding = false; }
+            v.pitch = v.glideFrom + (v.glideTo - v.glideFrom) * glideShape (v.glideT);
+            inc = pitchIncrement (v);
+        }
     }
 }
 

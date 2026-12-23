@@ -45,7 +45,7 @@ juce_add_plugin(SFTunePlayer
     NEEDS_MIDI_INPUT TRUE
     NEEDS_MIDI_OUTPUT FALSE
     IS_MIDI_EFFECT FALSE
-    EDITOR_WANTS_KEYBOARD_FOCUS FALSE
+    EDITOR_WANTS_KEYBOARD_FOCUS TRUE
     COPY_PLUGIN_AFTER_BUILD FALSE
     VST3_CATEGORIES Instrument Sampler
     AU_MAIN_TYPE kAudioUnitType_MusicDevice
@@ -104,6 +104,7 @@ if(SFTP_BUILD_TESTS)
 endif()
 
 if(SFTP_BUILD_TESTS)
+    target_compile_definitions(SFTunePlayer PUBLIC JUCE_MODAL_LOOPS_PERMITTED=1)   # lets the snapshot tool pump messages
     juce_add_console_app(EditorSnapshot PRODUCT_NAME "EditorSnapshot")
     target_sources(EditorSnapshot PRIVATE Tests/EditorSnapshot.cpp)
     target_include_directories(EditorSnapshot PRIVATE $<TARGET_PROPERTY:SFTunePlayer,INCLUDE_DIRECTORIES>)
