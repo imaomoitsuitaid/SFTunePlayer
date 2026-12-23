@@ -27,9 +27,10 @@ OutputBaseFilename=SFTunePlayer-Setup
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 PrivilegesRequired=admin
-; If a DAW has the plugin loaded, the installer asks to close it (Windows Restart Manager)
-CloseApplications=yes
-CloseApplicationsFilter=*.exe,*.dll,*.vst3
+; Never close the DAW automatically (it could lose unsaved work). If the plug-in is loaded,
+; the [Code] section below moves the in-use binary aside so the new one can be installed;
+; the DAW picks up the new version the next time it starts.
+CloseApplications=no
 RestartApplications=no
 Compression=lzma2
 SolidCompression=yes
@@ -52,10 +53,6 @@ Name: "standalone"; Description: "Standalone application";                      
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Components: standalone; Flags: unchecked
 
-[InstallDelete]
-; remove the previous plug-in bundle completely before copying the new one
-Type: filesandordirs; Name: "{commoncf64}\VST3\{#AppName}.vst3"
-
 [Files]
 Source: "{#BuildDir}\VST3\{#AppName}.vst3\*"; DestDir: "{commoncf64}\VST3\{#AppName}.vst3"; Flags: ignoreversion recursesubdirs createallsubdirs; Components: vst3
 Source: "{#BuildDir}\Standalone\{#AppName}.exe"; DestDir: "{app}"; Flags: ignoreversion; Components: standalone
@@ -70,3 +67,40 @@ Type: filesandordirs; Name: "{commoncf64}\VST3\{#AppName}.vst3"
 
 [Run]
 Filename: "{app}\{#AppName}.exe"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags: nowait postinstall skipifsilent unchecked; Components: standalone
+
+[Code]
+const
+  VST3Bin = '\VST3\SF Tune Player.vst3\Contents\x86_64-win\SF Tune Player.vst3';
+
+// remove binaries moved aside by earlier updates (they are free once the DAW has restarted)
+procedure DeleteOldBinaries(Dir: String);
+var
+  FindRec: TFindRec;
+begin
+  if FindFirst(Dir + '\*.old-*', FindRec) then
+  try
+    repeat
+      DeleteFile(Dir + '\' + FindRec.Name);
+    until not FindNext(FindRec);
+  finally
+    FindClose(FindRec);
+  end;
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  Bin, Old: String;
+begin
+  Result := '';
+  Bin := ExpandConstant('{commoncf64}') + VST3Bin;
+  DeleteOldBinaries(ExtractFileDir(Bin));
+  if FileExists(Bin) and not DeleteFile(Bin) then
+  begin
+    // The plug-in is loaded by a running DAW. Windows still allows renaming a DLL that is in use,
+    // so move it aside and install the new binary under the original name.
+    Old := Bin + '.old-' + GetDateTimeString('yyyymmddhhnnss', #0, #0);
+    if not RenameFile(Bin, Old) then
+      Result := 'SF Tune Player is in use by another program (for example your DAW) and could not be replaced. ' +
+                'Please close the DAW and run this installer again.';
+  end;
+end;

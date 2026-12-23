@@ -185,6 +185,6 @@ bool UpdateChecker::doDownload()
 
     // The installer closes / waits for the DAW itself (it uses the Windows Restart Manager).
     juce::MessageManager::callAsync ([target] { target.startAsProcess(); });
-    setState (State::launched, "Installer started - follow its steps, then restart your DAW");
+    setState (State::launched, "Installer started - after it finishes, restart your DAW to use the new version");
     return true;
 }
