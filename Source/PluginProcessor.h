@@ -1,6 +1,7 @@
 #pragma once
 #include <juce_audio_processors/juce_audio_processors.h>
 #include "SynthEngine.h"
+#include "GlobalSettings.h"
 #include <functional>
 
 // Runs only the most recently posted job (older pending jobs are dropped).
@@ -60,7 +61,14 @@ public:
 
     // ---- called from the editor (message thread) ----
     bool loadSoundFile (const juce::File& f, juce::String& message);      // synchronous
-    void loadSoundFileAsync (const juce::File& f, int preset = 0);          // background; result via getStatus()
+    void loadSoundFileAsync (const juce::File& f, int preset = 0, bool preview = false);   // background; result via getStatus()
+    void previewSound();                                                   // plays a short note (C4) when enabled
+
+    // ---- quick presets (8 one-tap slots, shared across projects) ----
+    void saveQuickPreset (int slot);
+    void recallQuickPreset (int slot);
+    juce::String describeCurrentSound() const;
+    juce::SharedResourcePointer<GlobalSettings> settings;
     bool isLoading() const { return loading.load(); }
     juce::File getSoundFile() const { return soundFile; }
     juce::File getLoadingFile() const { return loadingFile; }
@@ -112,6 +120,8 @@ private:
 
     void installBank (std::shared_ptr<SoundBank> newBank, const juce::File& f, int preset, const juce::String& warnings);
     std::shared_ptr<std::atomic<bool>> alive = std::make_shared<std::atomic<bool>> (true);
+    int previewNoteOn = -1;
+    void applyState (const juce::ValueTree& state, bool syncLoad, bool preview);
     std::atomic<bool> loading { false };
     std::atomic<int>  loadRequestId { 0 };
     juce::File loadingFile;

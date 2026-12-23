@@ -141,7 +141,7 @@ bool SFTunePlayerProcessor::loadSoundFile (const juce::File& f, juce::String& me
     return true;
 }
 
-void SFTunePlayerProcessor::loadSoundFileAsync (const juce::File& f, int preset)
+void SFTunePlayerProcessor::loadSoundFileAsync (const juce::File& f, int preset, bool preview)
 {
     const int id = ++loadRequestId;
     loadingFile = f;
@@ -150,12 +150,12 @@ void SFTunePlayerProcessor::loadSoundFileAsync (const juce::File& f, int preset)
     statusError = false;
     ++uiChangeCounter;
 
-    loader.post ([this, f, preset, id, alive = alive]
+    loader.post ([this, f, preset, id, preview, alive = alive]
     {
         if (id != loadRequestId.load()) return;              // a newer request already exists
         juce::String err;
         auto newBank = SoundBankLoader::load (f, err);
-        juce::MessageManager::callAsync ([this, f, preset, id, alive, newBank, err]
+        juce::MessageManager::callAsync ([this, f, preset, id, preview, alive, newBank, err]
         {
             if (! alive->load() || id != loadRequestId.load()) return;   // superseded or plugin closed
             loading = false;
@@ -167,8 +167,89 @@ void SFTunePlayerProcessor::loadSoundFileAsync (const juce::File& f, int preset)
                 return;
             }
             installBank (newBank, f, preset, err);
+            if (preview) previewSound();
         });
     });
+}
+
+void SFTunePlayerProcessor::previewSound()
+{
+    if (! settings->previewEnabled() || bank == nullptr) return;
+    int note = 60;
+    for (int d = 0; d < 24 && ! tuning.isMapped (note); ++d)   // C4 may be unmapped in a .kbm
+        note = (d % 2 == 0) ? 60 + d / 2 + 1 : 60 - d / 2 - 1;
+    if (previewNoteOn >= 0) keyboardState.noteOff (1, previewNoteOn, 0.0f);
+    previewNoteOn = note;
+    keyboardState.noteOn (1, note, 0.8f);
+    juce::Timer::callAfterDelay (650, [this, note, alive = alive]
+    {
+        if (! alive->load() || previewNoteOn != note) return;
+        keyboardState.noteOff (1, note, 0.0f);
+        previewNoteOn = -1;
+    });
+}
+
+juce::String SFTunePlayerProcessor::describeCurrentSound() const
+{
+    juce::String name = soundFile.getFileNameWithoutExtension();
+    if (bank != nullptr && bank->presets.size() > 1 && juce::isPositiveAndBelow (presetIndex.load(), (int) bank->presets.size()))
+        name << " / " << bank->presets[(size_t) presetIndex.load()].name;
+    return name.isEmpty() ? juce::String ("Untitled") : name;
+}
+
+void SFTunePlayerProcessor::saveQuickPreset (int slot)
+{
+    if (! juce::isPositiveAndBelow (slot, GlobalSettings::numSlots)) return;
+    auto state = apvts.copyState();
+    state.setProperty ("soundFile", soundFile.getFullPathName(), nullptr);
+    state.setProperty ("preset", presetIndex.load(), nullptr);
+    state.setProperty ("tuningFile", tuningKind == TuningKind::equal ? juce::String() : tuningFile.getFullPathName(), nullptr);
+    state.setProperty ("kbmFile", tuningKind == TuningKind::scala ? kbmFile.getFullPathName() : juce::String(), nullptr);
+    if (auto xml = state.createXml())
+        settings->setSlot (slot, describeCurrentSound(), xml->toString (juce::XmlElement::TextFormat().singleLine()));
+    status = "Saved to quick preset " + juce::String (slot + 1) + ": " + describeCurrentSound();
+    statusError = false;
+    ++uiChangeCounter;
+}
+
+void SFTunePlayerProcessor::recallQuickPreset (int slot)
+{
+    auto xml = juce::parseXML (settings->getSlotXml (slot));
+    if (xml == nullptr) return;
+    applyState (juce::ValueTree::fromXml (*xml), false, true);
+}
+
+// Applies a saved state: parameters, sound file + preset, tuning. Used by DAW state recall and quick presets.
+void SFTunePlayerProcessor::applyState (const juce::ValueTree& stateIn, bool syncLoad, bool preview)
+{
+    auto state = stateIn.createCopy();
+    if (state.getType() == apvts.state.getType())
+        apvts.replaceState (state);
+
+    juce::String msg;
+    const juce::File sf (state.getProperty ("soundFile").toString());
+    const int preset = (int) state.getProperty ("preset", 0);
+    if (sf.existsAsFile())
+    {
+        if (sf == soundFile && bank != nullptr && ! loading) { selectPreset (preset); if (preview) previewSound(); }
+        else if (syncLoad) { if (loadSoundFile (sf, msg)) selectPreset (preset); }
+        else loadSoundFileAsync (sf, preset, preview);
+    }
+    else if (sf != juce::File())
+    {
+        status = "File not found: " + sf.getFullPathName();
+        statusError = true;
+    }
+
+    const juce::File tf (state.getProperty ("tuningFile").toString());
+    if (tf.existsAsFile())
+    {
+        loadTuningFile (tf, msg);
+        const juce::File kf (state.getProperty ("kbmFile").toString());
+        if (kf.existsAsFile()) loadTuningFile (kf, msg);
+    }
+    else resetTuning();
+    ++uiChangeCounter;
 }
 
 void SFTunePlayerProcessor::setBrowseFolder (const juce::File& folder)
@@ -343,23 +424,9 @@ void SFTunePlayerProcessor::setStateInformation (const void* data, int sizeInByt
     auto xml = getXmlFromBinary (data, sizeInBytes);
     if (xml == nullptr || ! xml->hasTagName (apvts.state.getType())) return;
     auto state = juce::ValueTree::fromXml (*xml);
-    apvts.replaceState (state);
-
-    juce::String msg;
     const juce::File bf (state.getProperty ("browseFolder").toString());
     if (bf.isDirectory()) setBrowseFolder (bf);
-    const juce::File sf (state.getProperty ("soundFile").toString());
-    if (sf.existsAsFile() && loadSoundFile (sf, msg))
-        selectPreset ((int) state.getProperty ("preset", 0));
-
-    const juce::File tf (state.getProperty ("tuningFile").toString());
-    if (tf.existsAsFile())
-    {
-        loadTuningFile (tf, msg);
-        const juce::File kf (state.getProperty ("kbmFile").toString());
-        if (kf.existsAsFile()) loadTuningFile (kf, msg);
-    }
-    else resetTuning();
+    applyState (state, true, false);
 }
 
 juce::AudioProcessorEditor* SFTunePlayerProcessor::createEditor() { return new SFTunePlayerEditor (*this); }

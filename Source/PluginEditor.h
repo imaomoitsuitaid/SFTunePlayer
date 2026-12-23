@@ -37,6 +37,7 @@ private:
         void paintListBoxItem (int row, juce::Graphics&, int w, int h, bool selected) override;
         void selectedRowsChanged (int row) override { ed.librarySelectionChanged (row); }
         void returnKeyPressed (int row) override { ed.librarySelectionChanged (row); }
+        void listBoxItemClicked (int row, const juce::MouseEvent& e) override;
         juce::String getTooltipForRow (int row) override;
         SFTunePlayerEditor& ed;
     };
@@ -61,10 +62,31 @@ private:
         }
     };
 
+    // one-tap quick preset slot: tap = recall (or save if empty), right-click = menu
+    struct SlotButton : public juce::TextButton
+    {
+        std::function<void()> onRightClick;
+        int number = 1; juce::String name; bool used = false, active = false;
+        void paintButton (juce::Graphics&, bool over, bool down) override;
+        void mouseDown (const juce::MouseEvent& e) override
+        {
+            if (e.mods.isPopupMenu()) { if (onRightClick) onRightClick(); return; }
+            juce::TextButton::mouseDown (e);
+        }
+    };
+
     void timerCallback() override;
+    void refreshSlots();
+    void slotClicked (int slot);
+    void slotMenu (int slot);
+    void renameSlot (int slot);
     void handleNoteOn (juce::MidiKeyboardState*, int, int note, float) override { lastNote = note; }
     void handleNoteOff (juce::MidiKeyboardState*, int, int, float) override {}
-    void changeListenerCallback (juce::ChangeBroadcaster*) override { refreshUpdateUi(); }
+    void changeListenerCallback (juce::ChangeBroadcaster* b) override
+    {
+        if (b == &updater->broadcaster) refreshUpdateUi();
+        else { refreshSlots(); rebuildFilter(); }
+    }
 
     void refreshFromProcessor();
     void refreshUpdateUi();
@@ -83,6 +105,10 @@ private:
     // library panel
     juce::TextButton folderButton { "Choose Folder..." }, rescanButton { "Rescan" }, openFileButton { "Open File..." };
     juce::TextButton prevButton { "< Prev" }, nextButton { "Next >" };
+    juce::ToggleButton favOnlyToggle { "Favorites only" }, previewToggle { "Preview sound on click" };
+    juce::OwnedArray<SlotButton> slotButtons;
+    juce::Label slotHeader;
+    int activeSlot = -1;
     juce::Label folderLabel, countLabel, presetHeader;
     SearchBox searchBox;
     LibraryModel libraryModel { *this };
@@ -113,7 +139,7 @@ private:
     juce::MidiKeyboardComponent keyboard;
     std::unique_ptr<juce::FileChooser> chooser;
 
-    juce::Rectangle<int> libPanel, envPanel, playPanel, outPanel;
+    juce::Rectangle<int> libPanel, envPanel, playPanel, outPanel, slotPanel;
     int lastUiCounter = -1;
     std::atomic<int> lastNote { -1 };
     int shownNote = -2;

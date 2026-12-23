@@ -49,6 +49,42 @@ int main (int argc, char** argv)
                      sp->getSoundFile().getFileName().toRawUTF8(), sp->getStatus().toRawUTF8());
         sp->loadSoundFileAsync (juce::File (argv[1]).getChildFile ("sine.sf2"));
         for (int i = 0; i < 40 && sp->isLoading(); ++i) juce::MessageManager::getInstance()->runDispatchLoopUntil (50);
+
+        auto pump = [] (int ms) { for (int t = 0; t < ms; t += 25) juce::MessageManager::getInstance()->runDispatchLoopUntil (25); };
+        auto* voicesP = dynamic_cast<juce::RangedAudioParameter*> (sp->apvts.getParameter ("voices"));
+        auto ok = [] (bool c, const char* what) { std::printf ("%s %s\n", c ? "[OK]  " : "[FAIL]", what); };
+
+        // favourites
+        for (int i = 0; i < 8; ++i) sp->settings->clearSlot (i);
+        if (sp->settings->isFavourite (files[3])) sp->settings->toggleFavourite (files[3]);
+        sp->settings->toggleFavourite (files[3]);
+        sp->settings->toggleFavourite (files[5]);
+        ok (sp->settings->isFavourite (files[3]) && sp->settings->isFavourite (files[5]) && ! sp->settings->isFavourite (files[4]), "favourites toggle");
+
+        // quick presets: slot 1 = sine + Mono ; slot 2 = another file + 8 voices
+        voicesP->setValueNotifyingHost (voicesP->convertTo0to1 (1));
+        sp->saveQuickPreset (0);
+        sp->loadSoundFileAsync (files[0]);
+        for (int i = 0; i < 40 && sp->isLoading(); ++i) pump (50);
+        voicesP->setValueNotifyingHost (voicesP->convertTo0to1 (8));
+        sp->saveQuickPreset (1);
+        ok (sp->settings->slotUsed (0) && sp->settings->slotUsed (1) && ! sp->settings->slotUsed (2), "quick preset slots saved");
+        std::printf ("         slot names: '%s' / '%s'\n", sp->settings->getSlotName (0).toRawUTF8(), sp->settings->getSlotName (1).toRawUTF8());
+
+        sp->recallQuickPreset (0);
+        bool previewed = false;
+        for (int i = 0; i < 40; ++i) { pump (25); if (sp->keyboardState.isNoteOn (1, 60)) previewed = true; if (previewed && ! sp->isLoading()) break; }
+        ok (sp->getSoundFile().getFileName() == "sine.sf2", "recall slot 1 -> sine.sf2");
+        ok ((int) voicesP->convertFrom0to1 (voicesP->getValue()) == 1, "recall slot 1 -> Max Voices = Mono");
+        ok (previewed, "preview note (C4) played after recall");
+        pump (900);
+        ok (! sp->keyboardState.isNoteOn (1, 60), "preview note released");
+        sp->recallQuickPreset (1);
+        for (int i = 0; i < 40 && (sp->isLoading() || sp->getSoundFile() != files[0]); ++i) pump (50);
+        ok (sp->getSoundFile() == files[0] && (int) voicesP->convertFrom0to1 (voicesP->getValue()) == 8, "recall slot 2 -> other file, 8 voices");
+        sp->recallQuickPreset (0);
+        for (int i = 0; i < 40 && sp->isLoading(); ++i) pump (50);
+        pump (300);
     }
     auto img = ed->createComponentSnapshot (ed->getLocalBounds(), true, 1.0f);
     juce::File out (argv[2]); out.deleteFile();

@@ -1,0 +1,65 @@
+#pragma once
+#include <juce_data_structures/juce_data_structures.h>
+#include <juce_events/juce_events.h>
+
+// ============================================================================
+//  Settings shared by every instance of the plug-in and kept between projects:
+//  favourite sound files, the 8 quick-preset slots and the preview option.
+//  Use through juce::SharedResourcePointer<GlobalSettings>.
+// ============================================================================
+class GlobalSettings : public juce::ChangeBroadcaster
+{
+public:
+    static constexpr int numSlots = 8;
+
+    GlobalSettings()
+    {
+        juce::PropertiesFile::Options o;
+        o.applicationName = "SFTunePlayer";
+        o.filenameSuffix = ".settings";
+        o.folderName = "SFTunePlayer";
+        o.osxLibrarySubFolder = "Application Support";
+        o.millisecondsBeforeSaving = 500;
+        props.setStorageParameters (o);
+        favourites.addLines (file().getValue ("favourites"));
+        favourites.removeEmptyStrings();
+    }
+
+    // ---- favourites (full paths) ----
+    bool isFavourite (const juce::File& f) const { return favourites.contains (f.getFullPathName()); }
+    void toggleFavourite (const juce::File& f)
+    {
+        const auto p = f.getFullPathName();
+        if (favourites.contains (p)) favourites.removeString (p); else favourites.add (p);
+        file().setValue ("favourites", favourites.joinIntoString ("\n"));
+        sendChangeMessage();
+    }
+    int numFavourites() const { return favourites.size(); }
+
+    // ---- quick presets ----
+    bool slotUsed (int i) const          { return getSlotXml (i).isNotEmpty(); }
+    juce::String getSlotName (int i) const { return file().getValue ("slotName" + juce::String (i)); }
+    juce::String getSlotXml (int i) const  { return file().getValue ("slot" + juce::String (i)); }
+    void setSlot (int i, const juce::String& name, const juce::String& xml)
+    {
+        file().setValue ("slotName" + juce::String (i), name);
+        file().setValue ("slot" + juce::String (i), xml);
+        sendChangeMessage();
+    }
+    void renameSlot (int i, const juce::String& name) { file().setValue ("slotName" + juce::String (i), name); sendChangeMessage(); }
+    void clearSlot (int i)
+    {
+        file().removeValue ("slotName" + juce::String (i));
+        file().removeValue ("slot" + juce::String (i));
+        sendChangeMessage();
+    }
+
+    // ---- preview ----
+    bool previewEnabled() const { return file().getBoolValue ("preview", true); }
+    void setPreviewEnabled (bool b) { file().setValue ("preview", b); sendChangeMessage(); }
+
+private:
+    juce::PropertiesFile& file() const { return *const_cast<juce::ApplicationProperties&> (props).getUserSettings(); }
+    juce::ApplicationProperties props;
+    juce::StringArray favourites;
+};
