@@ -58,6 +58,59 @@ namespace
     }
 }
 
+juce::String SoundBankLoader::presetLabel (int bank, int program, const juce::String& name)
+{
+    return juce::String (bank).paddedLeft ('0', 3) + ":" + juce::String (program).paddedLeft ('0', 3) + "  " + name;
+}
+
+juce::StringArray SoundBankLoader::listSF2Presets (const juce::File& file)
+{
+    juce::FileInputStream in (file);
+    if (! in.openedOk()) return {};
+    const int64_t fileSize = in.getTotalLength();
+
+    uint8_t h[12];
+    auto readHeader = [&] (int64_t pos, int n) { return pos + n <= fileSize && in.setPosition (pos) && in.read (h, n) == n; };
+    auto isTag = [&] (int o, const char* t) { return std::memcmp (h + o, t, 4) == 0; };
+    auto size  = [&] { return (int64_t) juce::ByteOrder::littleEndianInt (h + 4); };
+
+    if (! readHeader (0, 12) || ! isTag (0, "RIFF") || ! isTag (8, "sfbk")) return {};
+
+    for (int64_t pos = 12; readHeader (pos, 12);)
+    {
+        const int64_t sz = size();
+        if (isTag (0, "LIST") && isTag (8, "pdta"))
+        {
+            const int64_t listEnd = std::min (pos + 8 + sz, fileSize);
+            for (int64_t sub = pos + 12; sub + 8 <= listEnd && readHeader (sub, 8);)
+            {
+                const int64_t ssz = size();
+                if (isTag (0, "phdr"))
+                {
+                    juce::MemoryBlock mb;
+                    in.readIntoMemoryBlock (mb, (juce::pointer_sized_int) std::min ({ ssz, listEnd - (sub + 8), (int64_t) 38 * 65536 }));
+                    const Reader r { (const uint8_t*) mb.getData(), mb.getSize() };
+                    struct P { int bank, program; juce::String name; };
+                    std::vector<P> found;
+                    for (size_t o = 0; o + 2 * 38 <= r.size; o += 38)     // last record is the EOP terminator
+                        found.push_back ({ r.u16 (o + 22), r.u16 (o + 20), r.name20 (o) });
+                    std::stable_sort (found.begin(), found.end(), [] (const P& a, const P& b)
+                    {
+                        return a.bank != b.bank ? a.bank < b.bank : a.program < b.program;
+                    });
+                    juce::StringArray labels;
+                    for (auto& p : found) labels.add (presetLabel (p.bank, p.program, p.name));
+                    return labels;
+                }
+                sub += 8 + ssz + (ssz & 1);
+            }
+            return {};
+        }
+        pos += 8 + sz + (sz & 1);
+    }
+    return {};
+}
+
 std::shared_ptr<SoundBank> SoundBankLoader::loadSF2 (const juce::File& file, juce::String& error)
 {
     juce::MemoryBlock mb;
@@ -262,7 +315,7 @@ std::shared_ptr<SoundBank> SoundBankLoader::loadSF2 (const juce::File& file, juc
             bank->presets.push_back (std::move (preset));
     }
 
-    std::sort (bank->presets.begin(), bank->presets.end(), [] (const Preset& a, const Preset& b)
+    std::stable_sort (bank->presets.begin(), bank->presets.end(), [] (const Preset& a, const Preset& b)
     {
         return a.bank != b.bank ? a.bank < b.bank : a.program < b.program;
     });

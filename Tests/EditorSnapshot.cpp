@@ -139,6 +139,46 @@ int main (int argc, char** argv)
                 changed = changed && sp->getSoundFile() != was && files.contains (sp->getSoundFile());
             }
             ok (changed, "Random file: always loads a different file from the list");
+
+            // search covers the presets inside every SF2
+            juce::TextEditor* search = nullptr;
+            for (auto* c : ed->getChildren()) if (auto* te = dynamic_cast<juce::TextEditor*> (c)) search = te;
+            auto type = [&] (const char* t) { search->setText (t, true); pump (150); };
+            auto hits = [&] { return lib->getListBoxModel()->getNumRows(); };
+            auto settle = [&] { pump (50); for (int k = 0; k < 40 && sp->isLoading(); ++k) pump (25); pump (150); };
+            int sf2s = 0; for (auto& f : files) if (f.hasFileExtension ("sf2")) ++sf2s;
+            for (int k = 0; k < 40 && sp->isIndexingPresets(); ++k) pump (50);
+            ok (! sp->isIndexingPresets() && (int) sp->getLibraryPresets().size() == 2 * sf2s, "every preset of every SF2 indexed");
+            ok (hits() == files.size(), "no search: files only");
+            type ("OCT");
+            ok (hits() == sf2s, "search 'OCT' (preset name only): one hit per SF2");
+            sp->loadSoundFileAsync (files[0]); settle();
+            lib->selectRow (2); settle();
+            ok (sp->getSoundFile() == files[2] && sp->getPresetIndex() == 1 && lib->getSelectedRow() == 2, "clicking a hit loads its file and that preset");
+            type ("bank_c oct");
+            ok (hits() == 1, "file name + preset name narrows to one hit");
+            type ("bank_c");
+            ok (hits() == 1, "file name alone lists the file, not all its presets");
+            type ("sine");
+            ok (hits() == 1 + 2 * sf2s, "search 'sine': matching file first, then presets");
+            sp->selectPreset (0); pump (150);
+            const auto before = sp->getSoundFile();
+            for (int r = 0; r < hits(); ++r)
+            {
+                const auto tip = lib->getListBoxModel()->getTooltipForRow (r);
+                if (r > 0 && tip == before.getFullPathName()) { lib->selectRow (r + 1); break; }
+            }
+            pump (150);
+            ok (sp->getSoundFile() == before && sp->getPresetIndex() == 1 && ! sp->isLoading(), "hit in the loaded file switches preset without reloading");
+            { auto img = ed->createComponentSnapshot (ed->getLocalBounds(), true, 1.0f); juce::File o (juce::String (argv[2]) + ".search.png"); o.deleteFile(); juce::FileOutputStream os (o); juce::PNGImageFormat().writeImageToStream (img, os); }
+            sp->rescanBrowseFolder();
+            ed->createComponentSnapshot (ed->getLocalBounds(), true, 1.0f);      // paints with a stale list: must not crash
+            for (int k = 0; k < 40 && (sp->isScanning() || sp->isIndexingPresets()); ++k) pump (50);
+            pump (150);
+            ok (hits() == 1 + 2 * sf2s, "rescan: search results come back");
+            type ("");
+            ok (hits() == files.size(), "search cleared: files only");
+
             sp->loadSoundFileAsync (sf);
             for (int k = 0; k < 40 && sp->isLoading(); ++k) pump (25);
             sp->selectPreset (0); pump (900);

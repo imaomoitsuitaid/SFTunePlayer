@@ -61,7 +61,8 @@ public:
 
     // ---- called from the editor (message thread) ----
     bool loadSoundFile (const juce::File& f, juce::String& message);      // synchronous
-    void loadSoundFileAsync (const juce::File& f, int preset = 0, bool preview = false);   // background; result via getStatus()
+    void loadSoundFileAsync (const juce::File& f, int preset = 0, bool preview = false,
+                             const juce::String& presetLabel = {});   // background; result via getStatus()
     void previewSound();                                                   // plays a short note (C4) when enabled
 
     // ---- quick presets (8 one-tap slots, shared across projects) ----
@@ -72,6 +73,7 @@ public:
     bool isLoading() const { return loading.load(); }
     juce::File getSoundFile() const { return soundFile; }
     juce::File getLoadingFile() const { return loadingFile; }
+    juce::String getLoadingPresetLabel() const { return loadingPresetLabel; }
     const juce::String& getStatus() const { return status; }
     bool statusIsError() const { return statusError; }
 
@@ -81,6 +83,12 @@ public:
     juce::File getBrowseFolder() const { return browseFolder; }
     const juce::Array<juce::File>& getLibraryFiles() const { return libraryFiles; }
     bool isScanning() const { return scanning; }
+
+    // every preset of every SF2 in the folder; filled in the background after the file list
+    struct LibraryPreset { int file; juce::String label, searchText; };   // file: index into getLibraryFiles(); searchText: lower-case name
+    const std::vector<LibraryPreset>& getLibraryPresets() const { return libraryPresets; }
+    bool isIndexingPresets() const { return indexing; }
+    std::atomic<int> libraryIndexCounter { 0 };   // bumps when getLibraryPresets() changes
     bool loadTuningFile (const juce::File& f, juce::String& message);
     void resetTuning();
     void selectPreset (int index);
@@ -125,12 +133,14 @@ private:
     std::atomic<bool> loading { false };
     std::atomic<int>  loadRequestId { 0 };
     juce::File loadingFile;
+    juce::String loadingPresetLabel;
     juce::String status { "Choose a folder or open an SF2 / SFZ file" };
     bool statusError = false;
 
     juce::File browseFolder;
     juce::Array<juce::File> libraryFiles;
-    bool scanning = false;
+    std::vector<LibraryPreset> libraryPresets;
+    bool scanning = false, indexing = false;
     std::atomic<int> scanRequestId { 0 };
 
     // declared last: destroyed first, so no job runs while members are torn down

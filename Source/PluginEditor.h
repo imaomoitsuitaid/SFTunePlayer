@@ -118,7 +118,12 @@ private:
     LibraryModel libraryModel { *this };
     PresetModel presetModel { *this };
     juce::ListBox libraryList { "Library", &libraryModel }, presetList { "Presets", &presetModel };
-    std::vector<int> filtered;              // indices into proc.getLibraryFiles()
+    struct LibraryRow { int file; int preset; };   // preset: index into proc.getLibraryPresets(), or -1 for the file itself
+    std::vector<LibraryRow> filtered;
+    bool isValidRow (int row) const;                // false also while the library is being rescanned and the list is stale
+    bool isCurrentSound (const LibraryRow&) const;  // is this row what is loaded (or being loaded)?
+    juce::String currentPresetLabel() const;
+    int libraryIndexSeen = 0;
     juce::StringArray presetNames;
     std::vector<int> filteredPresets;       // indices into presetNames
     int librarySizeSeen = -1;

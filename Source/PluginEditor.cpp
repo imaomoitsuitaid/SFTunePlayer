@@ -34,14 +34,15 @@ static void drawStar (juce::Graphics& g, juce::Rectangle<float> r, bool filled)
 // ============================================================================
 void SFTunePlayerEditor::LibraryModel::paintListBoxItem (int row, juce::Graphics& g, int w, int h, bool selected)
 {
-    if (! juce::isPositiveAndBelow (row, (int) ed.filtered.size())) return;
+    if (! ed.isValidRow (row)) return;
     const auto& files = ed.proc.getLibraryFiles();
-    const int idx = ed.filtered[(size_t) row];
-    if (! juce::isPositiveAndBelow (idx, files.size())) return;
-    const auto f = files.getReference (idx);
+    const auto item = ed.filtered[(size_t) row];
+    const auto f = files.getReference (item.file);
+    const auto label = item.preset >= 0 ? ed.proc.getLibraryPresets()[(size_t) item.preset].label : juce::String();
 
-    const bool loaded  = f == ed.proc.getSoundFile();
-    const bool loading = ed.proc.isLoading() && f == ed.proc.getLoadingFile();
+    const bool current = ed.isCurrentSound (item);
+    const bool loading = current && ed.proc.isLoading();
+    const bool loaded  = current && ! loading;
 
     if (selected)        g.fillAll (Colours::accent.withAlpha (0.28f));
     else if (row % 2)    g.fillAll (juce::Colours::white.withAlpha (0.025f));
@@ -54,8 +55,27 @@ void SFTunePlayerEditor::LibraryModel::paintListBoxItem (int row, juce::Graphics
     // badge
     const bool isSfz = f.hasFileExtension ("sfz");
     auto r = juce::Rectangle<int> (0, 0, w, h).reduced (8, 0);
-    drawStar (g, r.removeFromRight (18).withSizeKeepingCentre (16, 16).toFloat(), ed.proc.settings->isFavourite (f));
+    drawStar (g, r.removeFromRight (18).withSizeKeepingCentre (16, 16).toFloat(), item.preset >= 0 ? ed.proc.settings->isFavouritePreset (f, label)
+                                                                                                    : ed.proc.settings->isFavourite (f));
     r.removeFromRight (6);
+    if (item.preset >= 0)
+    {
+        // a preset inside an SF2: bank:program badge, preset name, file name underneath
+        auto num = r.removeFromLeft (50).withSizeKeepingCentre (50, 16);
+        g.setColour (juce::Colours::white.withAlpha (0.08f));
+        g.fillRoundedRectangle (num.toFloat(), 3.0f);
+        g.setColour (Colours::dim);
+        g.setFont (juce::FontOptions (10.0f, juce::Font::bold));
+        g.drawText (label.upToFirstOccurrenceOf ("  ", false, false), num, juce::Justification::centred);
+        r.removeFromLeft (8);
+        g.setColour (Colours::text);
+        g.setFont (juce::FontOptions (14.0f, loaded ? juce::Font::bold : juce::Font::plain));
+        g.drawText (label.fromFirstOccurrenceOf ("  ", false, false), r.withTrimmedBottom (h / 2 - 2), juce::Justification::bottomLeft, true);
+        g.setColour (Colours::dim);
+        g.setFont (juce::FontOptions (11.0f));
+        g.drawText (f.getRelativePathFrom (ed.proc.getBrowseFolder()), r.withTrimmedTop (h / 2 + 1), juce::Justification::topLeft, true);
+        return;
+    }
     auto badge = r.removeFromLeft (30).withSizeKeepingCentre (30, 16);
     g.setColour ((isSfz ? Colours::accent2 : Colours::accent).withAlpha (0.22f));
     g.fillRoundedRectangle (badge.toFloat(), 3.0f);
@@ -81,18 +101,21 @@ void SFTunePlayerEditor::LibraryModel::paintListBoxItem (int row, juce::Graphics
 
 void SFTunePlayerEditor::LibraryModel::listBoxItemClicked (int row, const juce::MouseEvent& e)
 {
-    if (! juce::isPositiveAndBelow (row, (int) ed.filtered.size())) return;
+    if (! ed.isValidRow (row)) return;
     if (e.x > ed.libraryList.getVisibleRowWidth() - 34)
     {
-        ed.proc.settings->toggleFavourite (ed.proc.getLibraryFiles()[ed.filtered[(size_t) row]]);
+        const auto item = ed.filtered[(size_t) row];
+        const auto f = ed.proc.getLibraryFiles()[item.file];
+        if (item.preset >= 0) ed.proc.settings->toggleFavouritePreset (f, ed.proc.getLibraryPresets()[(size_t) item.preset].label);
+        else                  ed.proc.settings->toggleFavourite (f);
         ed.libraryList.repaintRow (row);
     }
 }
 
 juce::String SFTunePlayerEditor::LibraryModel::getTooltipForRow (int row)
 {
-    if (! juce::isPositiveAndBelow (row, (int) ed.filtered.size())) return {};
-    return ed.proc.getLibraryFiles()[ed.filtered[(size_t) row]].getFullPathName();
+    if (! ed.isValidRow (row)) return {};
+    return ed.proc.getLibraryFiles()[ed.filtered[(size_t) row].file].getFullPathName();
 }
 
 void SFTunePlayerEditor::PresetModel::paintListBoxItem (int row, juce::Graphics& g, int w, int h, bool selected)
@@ -162,7 +185,7 @@ SFTunePlayerEditor::SFTunePlayerEditor (SFTunePlayerProcessor& p)
     presetHeader.setFont (juce::FontOptions (11.5f, juce::Font::bold));
 
     addAndMakeVisible (searchBox);
-    searchBox.setTextToShowWhenEmpty ("Search  (Up / Down to browse, Enter to load)", Colours::dim);
+    searchBox.setTextToShowWhenEmpty ("Search files and presets  (Up / Down, Enter)", Colours::dim);
     searchBox.setFont (juce::FontOptions (14.0f));
     searchBox.setJustification (juce::Justification::centredLeft);
     searchBox.setIndents (8, 0);
@@ -356,7 +379,27 @@ void SFTunePlayerEditor::rebuildFilter()
         const auto hay = files.getReference (i).getRelativePathFrom (proc.getBrowseFolder()).toLowerCase();
         bool ok = ! favOnlyToggle.getToggleState() || proc.settings->isFavourite (files.getReference (i));
         for (auto& w : words) if (ok && ! hay.contains (w)) { ok = false; break; }
-        if (ok) filtered.push_back (i);
+        if (ok) filtered.push_back ({ i, -1 });
+    }
+
+    // while searching, also list matching presets inside all SF2 files, after the matching files.
+    // Words may also match the file path ("msgs flute"), but at least one must be in the preset name.
+    if (! words.isEmpty())
+    {
+        const auto& presets = proc.getLibraryPresets();
+        juce::String path;
+        int pathOf = -1;
+        for (int i = 0; i < (int) presets.size(); ++i)
+        {
+            const auto& p = presets[(size_t) i];
+            bool inName = false, ok = true;
+            for (auto& w : words) inName = inName || p.searchText.contains (w);
+            if (! inName) continue;
+            if (pathOf != p.file) { path = files.getReference (p.file).getRelativePathFrom (proc.getBrowseFolder()).toLowerCase(); pathOf = p.file; }
+            for (auto& w : words) ok = ok && (p.searchText.contains (w) || path.contains (w));
+            if (ok && favOnlyToggle.getToggleState()) ok = proc.settings->isFavouritePreset (files.getReference (p.file), p.label);
+            if (ok) filtered.push_back ({ p.file, i });
+        }
     }
     libraryList.updateContent();
     syncLibrarySelection();
@@ -364,12 +407,14 @@ void SFTunePlayerEditor::rebuildFilter()
 
     if (proc.isScanning())
         countLabel.setText ("Scanning...", juce::dontSendNotification);
+    else if (! words.isEmpty())
+        countLabel.setText (juce::String ((int) filtered.size()) + " found" + (proc.isIndexingPresets() ? "..." : ""), juce::dontSendNotification);
     else if (favOnlyToggle.getToggleState() && filtered.empty())
         countLabel.setText ("No favorites yet", juce::dontSendNotification);
     else if (files.isEmpty())
         countLabel.setText (proc.getBrowseFolder().isDirectory() ? "No SF2 / SFZ here" : "", juce::dontSendNotification);
     else
-        countLabel.setText (words.isEmpty() && ! favOnlyToggle.getToggleState() ? juce::String (files.size()) + " files"
+        countLabel.setText (! favOnlyToggle.getToggleState() ? juce::String (files.size()) + " files"
                                             : juce::String ((int) filtered.size()) + " / " + juce::String (files.size()),
                             juce::dontSendNotification);
 }
@@ -403,13 +448,42 @@ void SFTunePlayerEditor::rebuildPresetFilter()
     presetHeader.setText (title, juce::dontSendNotification);
 }
 
+juce::String SFTunePlayerEditor::currentPresetLabel() const
+{
+    return proc.isLoading() ? proc.getLoadingPresetLabel() : proc.getPresetNames()[proc.getPresetIndex()];
+}
+
+bool SFTunePlayerEditor::isValidRow (int row) const
+{
+    if (! juce::isPositiveAndBelow (row, (int) filtered.size())) return false;
+    const auto item = filtered[(size_t) row];
+    return item.file < proc.getLibraryFiles().size() && item.preset < (int) proc.getLibraryPresets().size();
+}
+
+bool SFTunePlayerEditor::isCurrentSound (const LibraryRow& item) const
+{
+    if (proc.getLibraryFiles()[item.file] != (proc.isLoading() ? proc.getLoadingFile() : proc.getSoundFile())) return false;
+    return item.preset < 0 || proc.getLibraryPresets()[(size_t) item.preset].label == currentPresetLabel();
+}
+
 void SFTunePlayerEditor::syncLibrarySelection()
 {
-    const auto target = proc.isLoading() ? proc.getLoadingFile() : proc.getSoundFile();
-    const auto& files = proc.getLibraryFiles();
-    int row = -1;
-    for (int r = 0; r < (int) filtered.size(); ++r)
-        if (files.getReference (filtered[(size_t) r]) == target) { row = r; break; }
+    // a file and one of its presets can both be listed: stay on the row the user picked if it still fits
+    int row = libraryList.getSelectedRow();
+    if (! isValidRow (row) || ! isCurrentSound (filtered[(size_t) row]))
+    {
+        row = -1;
+        const auto target = proc.isLoading() ? proc.getLoadingFile() : proc.getSoundFile();
+        const auto label = currentPresetLabel();
+        const auto& files = proc.getLibraryFiles();
+        for (int r = 0; r < (int) filtered.size(); ++r)
+        {
+            const auto item = filtered[(size_t) r];
+            if (files.getReference (item.file) != target) continue;
+            if (item.preset < 0) row = r;
+            else if (proc.getLibraryPresets()[(size_t) item.preset].label == label) { row = r; break; }
+        }
+    }
 
     const juce::ScopedValueSetter<bool> svs (syncingSelection, true);
     if (row >= 0) { if (libraryList.getSelectedRow() != row) libraryList.selectRow (row); }
@@ -418,10 +492,14 @@ void SFTunePlayerEditor::syncLibrarySelection()
 
 void SFTunePlayerEditor::librarySelectionChanged (int row)
 {
-    if (syncingSelection || ! juce::isPositiveAndBelow (row, (int) filtered.size())) return;
-    const auto f = proc.getLibraryFiles()[filtered[(size_t) row]];
-    if (f == (proc.isLoading() ? proc.getLoadingFile() : proc.getSoundFile())) return;
-    proc.loadSoundFileAsync (f, 0, true);
+    if (syncingSelection || ! isValidRow (row)) return;
+    const auto item = filtered[(size_t) row];
+    if (isCurrentSound (item)) return;
+    const auto f = proc.getLibraryFiles()[item.file];
+    const auto label = item.preset >= 0 ? proc.getLibraryPresets()[(size_t) item.preset].label : juce::String();
+    const int loadedIndex = label.isNotEmpty() && ! proc.isLoading() && f == proc.getSoundFile() ? proc.getPresetNames().indexOf (label) : -1;
+    if (loadedIndex >= 0) { proc.selectPreset (loadedIndex); proc.previewSound(); }   // same file: no need to load it again
+    else                  proc.loadSoundFileAsync (f, 0, true, label);
     libraryList.repaint();
 }
 
@@ -632,6 +710,7 @@ void SFTunePlayerEditor::refreshUpdateUi()
 void SFTunePlayerEditor::timerCallback()
 {
     if (proc.uiChangeCounter.load() != lastUiCounter) refreshFromProcessor();
+    if (proc.libraryIndexCounter.load() != libraryIndexSeen) { libraryIndexSeen = proc.libraryIndexCounter.load(); rebuildFilter(); }
 
     const int n = lastNote.load();
     if (n != shownNote)

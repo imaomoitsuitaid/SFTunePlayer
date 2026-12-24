@@ -76,6 +76,12 @@ struct SoundBank
 
 namespace SoundBankLoader
 {
+    // "bank:program  name": how a preset is shown, searched and remembered as a favourite.
+    juce::String presetLabel (int bank, int program, const juce::String& name);
+
+    // Labels of all presets in an SF2, reading only the preset headers (no samples), so whole folders can be indexed.
+    juce::StringArray listSF2Presets (const juce::File& file);
+
     // Returns nullptr and sets error on failure.
     std::shared_ptr<SoundBank> loadSF2 (const juce::File& file, juce::String& error);
     std::shared_ptr<SoundBank> loadSFZ (const juce::File& file, juce::String& error);

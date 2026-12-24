@@ -141,21 +141,34 @@ bool SFTunePlayerProcessor::loadSoundFile (const juce::File& f, juce::String& me
     return true;
 }
 
-void SFTunePlayerProcessor::loadSoundFileAsync (const juce::File& f, int preset, bool preview)
+void SFTunePlayerProcessor::loadSoundFileAsync (const juce::File& f, int preset, bool preview, const juce::String& presetLabel)
 {
     const int id = ++loadRequestId;
     loadingFile = f;
+    loadingPresetLabel = presetLabel;
     loading = true;
     status = "Loading " + f.getFileName() + " ...";
     statusError = false;
     ++uiChangeCounter;
 
-    loader.post ([this, f, preset, id, preview, alive = alive]
+    loader.post ([this, f, preset, id, preview, presetLabel, alive = alive]
     {
         if (id != loadRequestId.load()) return;              // a newer request already exists
         juce::String err;
         auto newBank = SoundBankLoader::load (f, err);
-        juce::MessageManager::callAsync ([this, f, preset, id, preview, alive, newBank, err]
+        // a preset found by the library search is identified by its label, not by its position
+        int index = preset;
+        if (newBank != nullptr && presetLabel.isNotEmpty())
+        {
+            index = -1;
+            for (int i = 0; i < (int) newBank->presets.size() && index < 0; ++i)
+            {
+                auto& p = newBank->presets[(size_t) i];
+                if (SoundBankLoader::presetLabel (p.bank, p.program, p.name) == presetLabel) index = i;
+            }
+            if (index < 0) { index = 0; err = "Preset \"" + presetLabel + "\" has no playable sound"; }
+        }
+        juce::MessageManager::callAsync ([this, f, preset = index, id, preview, alive, newBank, err]
         {
             if (! alive->load() || id != loadRequestId.load()) return;   // superseded or plugin closed
             loading = false;
@@ -256,6 +269,8 @@ void SFTunePlayerProcessor::setBrowseFolder (const juce::File& folder)
 {
     browseFolder = folder;
     const int id = ++scanRequestId;
+    libraryPresets.clear();     // refers to libraryFiles by index
+    indexing = false;
     if (! folder.isDirectory()) { libraryFiles.clear(); scanning = false; ++uiChangeCounter; return; }
     scanning = true;
     ++uiChangeCounter;
@@ -277,8 +292,32 @@ void SFTunePlayerProcessor::setBrowseFolder (const juce::File& folder)
             if (! alive->load() || id != scanRequestId.load()) return;
             libraryFiles = found;
             scanning = false;
+            indexing = true;
             ++uiChangeCounter;
         });
+
+        // then read the preset names of every SF2, handing them over in batches
+        std::vector<LibraryPreset> batch;
+        auto lastPost = juce::Time::getMillisecondCounter();
+        for (int i = 0; i <= found.size(); ++i)
+        {
+            if (! alive->load() || id != scanRequestId.load()) return;
+            const bool done = i == found.size();
+            if (! done && found.getReference (i).hasFileExtension ("sf2"))
+                for (auto& label : SoundBankLoader::listSF2Presets (found.getReference (i)))
+                    batch.push_back ({ i, label, label.fromFirstOccurrenceOf ("  ", false, false).toLowerCase() });
+
+            if (! done && juce::Time::getMillisecondCounter() - lastPost < 500) continue;
+            lastPost = juce::Time::getMillisecondCounter();
+            juce::MessageManager::callAsync ([this, id, alive, done, b = std::move (batch)]
+            {
+                if (! alive->load() || id != scanRequestId.load()) return;
+                libraryPresets.insert (libraryPresets.end(), b.begin(), b.end());
+                if (done) indexing = false;
+                ++libraryIndexCounter;
+            });
+            batch.clear();
+        }
     });
 }
 
@@ -295,7 +334,7 @@ juce::StringArray SFTunePlayerProcessor::getPresetNames() const
     juce::StringArray names;
     if (auto b = bank)
         for (auto& p : b->presets)
-            names.add (juce::String (p.bank).paddedLeft ('0', 3) + ":" + juce::String (p.program).paddedLeft ('0', 3) + "  " + p.name);
+            names.add (SoundBankLoader::presetLabel (p.bank, p.program, p.name));
     return names;
 }
 

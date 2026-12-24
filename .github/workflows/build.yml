@@ -1,7 +1,7 @@
 name: build
 
 # Push to main:
-#   - builds the Windows installer (SFTunePlayer-Setup.exe) and macOS VST3/AU
+#   - builds the Windows installer (SFTunePlayer-Setup.exe)
 #   - if no release exists yet for the number in VERSION, publishes release v<VERSION>
 #     (the plugin's update check looks at the latest release)
 # Other branches / manual runs: build only.
@@ -60,26 +60,9 @@ jobs:
           name: SFTunePlayer-Windows
           path: dist/SFTunePlayer-Setup.exe
 
-  macos:
-    needs: version
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v4
-      - run: cmake -B build -G Xcode -DSFTP_VERSION=${{ needs.version.outputs.version }} -DSFTP_GITHUB_REPO=${{ github.repository }}
-      - run: cmake --build build --config Release --target SFTunePlayer_VST3 SFTunePlayer_AU -- -quiet
-      - name: Zip
-        run: |
-          cd build/SFTunePlayer_artefacts/Release
-          ditto -c -k --keepParent "VST3/SF Tune Player.vst3" "$GITHUB_WORKSPACE/SFTunePlayer-macOS-VST3.zip"
-          ditto -c -k --keepParent "AU/SF Tune Player.component" "$GITHUB_WORKSPACE/SFTunePlayer-macOS-AU.zip"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: SFTunePlayer-macOS
-          path: SFTunePlayer-macOS-*.zip
-
   release:
-    needs: [version, windows, macos]
-    if: needs.version.outputs.publish == 'true' && !cancelled() && needs.windows.result == 'success'
+    needs: [version, windows]
+    if: needs.version.outputs.publish == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
