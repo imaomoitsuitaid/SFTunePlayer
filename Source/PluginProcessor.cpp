@@ -9,7 +9,8 @@ namespace ID
                               release = "release", gain = "gain", bendRange = "bendRange",
                               baseNote = "baseNote", baseFreq = "baseFreq",
                               voices = "voices", glideTime = "glideTime", glideMode = "glideMode",
-                              glideCurve = "glideCurve", glidePerOctave = "glidePerOctave", octave = "octave";
+                              glideCurve = "glideCurve", glidePerOctave = "glidePerOctave", octave = "octave",
+                              arpOn = "arpOn", arpMode = "arpMode", arpRate = "arpRate", arpLength = "arpLength", arpOctaves = "arpOctaves";
 
     // Everything a layer has for itself. Shared by all layers: the tuning (baseNote, baseFreq), the envelope and
     // the play mode / portamento, so that layered sounds behave like one instrument.
@@ -17,6 +18,8 @@ namespace ID
     // v1.7.0 / v1.7.1 stored these for every layer, too
     static const juce::StringArray onceStoredPerLayer { useFileEnv, attack, decay, sustain, release,
                                                         voices, glideTime, glideMode, glideCurve, glidePerOctave };
+    // How the keys are played, not what they sound like: quick presets leave these alone.
+    static const juce::StringArray arpeggiator { arpOn, arpMode, arpRate, arpLength, arpOctaves };
     static const juce::Identifier layersTree ("LAYERS"), layerTree ("LAYER");
 }
 
@@ -58,6 +61,17 @@ juce::AudioProcessorValueTreeState::ParameterLayout SFTunePlayerProcessor::creat
     p.push_back (std::make_unique<AudioParameterBool>   (ParameterID { ID::glidePerOctave, 1 }, "Glide Time per Octave", false));
     p.push_back (std::make_unique<AudioParameterInt> (ParameterID { ID::octave, 1 }, "Octave", -2, 2, 0,
                      AudioParameterIntAttributes().withStringFromValueFunction ([] (int v, int) { return (v > 0 ? "+" : "") + String (v); })));
+
+    // ---- arpeggiator ----
+    StringArray rateNames;
+    for (auto& r : ArpParams::rates()) rateNames.add (r.name);
+    p.push_back (std::make_unique<AudioParameterBool>   (ParameterID { ID::arpOn, 1 },   "Arpeggiator", false));
+    p.push_back (std::make_unique<AudioParameterChoice> (ParameterID { ID::arpMode, 1 }, "Arp Pattern", ArpParams::modeNames(), 0));
+    p.push_back (std::make_unique<AudioParameterChoice> (ParameterID { ID::arpRate, 1 }, "Arp Rate", rateNames, ArpParams::defaultRate));
+    p.push_back (std::make_unique<AudioParameterFloat>  (ParameterID { ID::arpLength, 1 }, "Arp Note Length", NormalisableRange<float> (0.05f, 2.0f, 0.01f), 1.0f,
+                     AudioParameterFloatAttributes().withStringFromValueFunction ([] (float v, int) { return String (roundToInt (v * 100.0f)) + " %"; })
+                                                    .withValueFromStringFunction ([] (const String& s) { return s.getFloatValue() / 100.0f; })));
+    p.push_back (std::make_unique<AudioParameterInt>    (ParameterID { ID::arpOctaves, 1 }, "Arp Octaves", 1, 4, 1));
     return { p.begin(), p.end() };
 }
 
@@ -88,6 +102,7 @@ void SFTunePlayerProcessor::prepareToPlay (double sampleRate, int samplesPerBloc
     const juce::ScopedLock sl (engineLock);
     for (auto& l : layers) l->engine.prepare (sampleRate);
     mixBuffer.setSize (2, juce::jmax (samplesPerBlock, 4096));
+    arp.reset();
     delayedMidi.ensureSize (4096);
 }
 
@@ -114,6 +129,20 @@ static EngineParams toEngineParams (Getter&& value)
     return p;
 }
 
+ArpParams SFTunePlayerProcessor::readArpParams() const
+{
+    auto value = [this] (const juce::String& id) { return apvts.getRawParameterValue (id)->load(); };
+    const auto& rates = ArpParams::rates();
+    ArpParams p;
+    p.on      = value (ID::arpOn) > 0.5f;
+    p.mode    = juce::roundToInt (value (ID::arpMode));
+    p.step    = rates[(size_t) juce::jlimit (0, (int) rates.size() - 1, juce::roundToInt (value (ID::arpRate)))].quarters;
+    p.length  = value (ID::arpLength);
+    p.octaves = juce::roundToInt (value (ID::arpOctaves));
+    p.keysPerOctave = arpOctaveKeys.load();
+    return p;
+}
+
 EngineParams SFTunePlayerProcessor::readParams() const
 {
     return toEngineParams ([this] (const juce::String& id) { return apvts.getRawParameterValue (id)->load(); });
@@ -134,6 +163,18 @@ void SFTunePlayerProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce
 {
     juce::ScopedNoDenormals noDenormals;
     keyboardState.processNextMidiBuffer (midi, 0, buffer.getNumSamples(), true);
+
+    {
+        double bpm = 120.0, ppq = 0.0;
+        bool playing = false;
+        if (auto* head = getPlayHead())
+            if (const auto position = head->getPosition())
+            {
+                if (const auto b = position->getBpm()) bpm = *b;
+                if (const auto q = position->getPpqPosition()) { ppq = *q; playing = position->getIsPlaying(); }
+            }
+        arp.process (midi, buffer.getNumSamples(), getSampleRate(), bpm, playing ? &ppq : nullptr, readArpParams(), previewNoteOn.load());
+    }
 
     const juce::ScopedTryLock tl (engineLock);
     if (! tl.isLocked())    // a file is being swapped in: stay silent, but keep the notes for the next block
@@ -392,13 +433,13 @@ void SFTunePlayerProcessor::previewSound()
     int note = 60;
     for (int d = 0; d < 24 && ! tuning.isMapped (note); ++d)   // C4 may be unmapped in a .kbm
         note = (d % 2 == 0) ? 60 + d / 2 + 1 : 60 - d / 2 - 1;
-    if (previewNoteOn >= 0) keyboardState.noteOff (1, previewNoteOn, 0.0f);
+    if (previewNoteOn >= 0) keyboardState.noteOff (Arpeggiator::previewChannel, previewNoteOn, 0.0f);
     previewNoteOn = note;
-    keyboardState.noteOn (1, note, 0.8f);
+    keyboardState.noteOn (Arpeggiator::previewChannel, note, 0.8f);
     juce::Timer::callAfterDelay (650, [this, note, count = ++previewCount, alive = alive]
     {
         if (! alive->load() || count != previewCount) return;      // a newer preview is sounding
-        keyboardState.noteOff (1, note, 0.0f);
+        keyboardState.noteOff (Arpeggiator::previewChannel, note, 0.0f);
         previewNoteOn = -1;
     });
 }
@@ -553,6 +594,11 @@ void SFTunePlayerProcessor::recallQuickPreset (int slot)
         restoreLayerSound (cur(), state, false, true);
         ++uiChangeCounter;
         return;
+    }
+    for (auto& id : ID::arpeggiator)
+    {
+        state.removeChild (state.getChildWithProperty ("id", id), nullptr);
+        state.appendChild (juce::ValueTree ("PARAM", { { "id", id }, { "value", apvts.getRawParameterValue (id)->load() } }), nullptr);
     }
     applyState (state, false, true);
 }
@@ -753,6 +799,12 @@ const juce::String SFTunePlayerProcessor::getProgramName (int index)
 void SFTunePlayerProcessor::pushTuning (const TuningTable& t)
 {
     tuning = t;
+    int octaveKeys = 0;                     // how many keys make an octave in this tuning (12-TET: 12)
+    for (int base = 60; base < 72 && octaveKeys == 0; ++base)
+        for (int k = 1; base + k < 128 && octaveKeys == 0; ++k)
+            if (t.isMapped (base) && t.isMapped (base + k) && std::abs (1200.0 * std::log2 (t.freq[(size_t) (base + k)] / t.freq[(size_t) base]) - 1200.0) < 10.0)
+                octaveKeys = k;
+    arpOctaveKeys = octaveKeys > 0 ? octaveKeys : 12;
     const juce::ScopedLock sl (engineLock);
     for (auto& l : layers) l->engine.setTuning (t);
 }

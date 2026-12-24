@@ -370,6 +370,33 @@ SFTunePlayerEditor::SFTunePlayerEditor (SFTunePlayerProcessor& p)
         for (auto* k : { &attack, &decay, &sustain, &release }) k->slider.setAlpha (manual ? 1.0f : 0.4f);
     };
 
+    // ---- arpeggiator ----
+    setupKnob (arpLength, "arpLength", "Note length");
+    arpLength.slider.setTooltip ("100 % = notes touch, less = gaps between them, more = they overlap. With Max Voices 1 and Glide, overlapping notes slide.");
+    addAndMakeVisible (arpToggle);
+    arpToggle.setColour (juce::ToggleButton::textColourId, Colours::text);
+    arpToggle.setColour (juce::ToggleButton::tickColourId, Colours::accent);
+    addAndMakeVisible (arpView);
+    arpView.setInterceptsMouseClicks (false, false);
+    juce::StringArray rateNames;
+    for (auto& r : ArpParams::rates()) rateNames.add (r.name);
+    arpModeBox.addItemList (ArpParams::modeNames(), 1);
+    arpRateBox.addItemList (rateNames, 1);
+    arpOctavesBox.addItemList ({ "1", "2", "3", "4" }, 1);
+    for (auto* cb : { &arpModeBox, &arpRateBox, &arpOctavesBox }) addAndMakeVisible (*cb);
+    for (auto [l, text] : { std::pair<juce::Label*, const char*> { &arpModeLabel, "Pattern" }, { &arpRateLabel, "Rate" }, { &arpOctavesLabel, "Octaves" } })
+    {
+        addAndMakeVisible (*l);
+        l->setText (text, juce::dontSendNotification);
+        l->setColour (juce::Label::textColourId, Colours::dim);
+        l->setFont (juce::FontOptions (12.0f));
+    }
+    using ComboAttachment = juce::AudioProcessorValueTreeState::ComboBoxAttachment;
+    arpToggleAttachment  = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (proc.apvts, "arpOn", arpToggle);
+    arpModeAttachment    = std::make_unique<ComboAttachment> (proc.apvts, "arpMode", arpModeBox);
+    arpRateAttachment    = std::make_unique<ComboAttachment> (proc.apvts, "arpRate", arpRateBox);
+    arpOctavesAttachment = std::make_unique<ComboAttachment> (proc.apvts, "arpOctaves", arpOctavesBox);
+
     // ---- update checker ----
     addAndMakeVisible (updateButton);
     addAndMakeVisible (versionLabel);
@@ -929,8 +956,47 @@ void SFTunePlayerEditor::refreshUpdateUi()
     versionLabel.setColour (juce::Label::textColourId, available ? Colours::accent : Colours::dim);
 }
 
+void SFTunePlayerEditor::ArpView::set (const ArpParams& p)
+{
+    if (p.on == params.on && p.mode == params.mode && p.octaves == params.octaves && std::abs (p.length - params.length) < 1.0e-6) return;
+    params = p;
+    repaint();
+}
+
+void SFTunePlayerEditor::ArpView::paint (juce::Graphics& g)
+{
+    auto r = getLocalBounds().toFloat();
+    g.setColour (Colours::bg);
+    g.fillRoundedRectangle (r, 4.0f);
+    r.reduce (6.0f, 5.0f);
+    if (r.getHeight() < 12.0f) return;
+
+    auto p = params;
+    p.keysPerOctave = 12;
+    std::vector<Arpeggiator::Key> sorted, sequence;
+    Arpeggiator::buildSequence (p.mode == ArpParams::asPlayed ? std::vector<Arpeggiator::Key> { { 0, 1, 1 }, { 7, 1, 1 }, { 4, 1, 1 } }
+                                                              : std::vector<Arpeggiator::Key> { { 0, 1, 1 }, { 4, 1, 1 }, { 7, 1, 1 } }, p, sorted, sequence);
+    const int steps = p.octaves > 2 ? 16 : 10, size = (int) sequence.size();
+    const float w = r.getWidth() / (float) (steps + 1), range = (float) (12 * (p.octaves - 1) + 7);
+    const float h = juce::jlimit (3.0f, 6.0f, r.getHeight() / (range * 0.5f));
+    g.setColour (Colours::dim.withAlpha (0.2f));
+    for (int i = 0; i <= steps; ++i) g.fillRect (r.getX() + (float) i * w, r.getY(), 1.0f, r.getHeight());
+    juce::Random fixed (5);
+    int last = -1;
+    for (int i = 0; i < steps; ++i)
+    {
+        int n = i % size;
+        if (p.mode == ArpParams::random) { n = fixed.nextInt (size); if (n == last) n = (n + 1) % size; last = n; }
+        const float y = r.getBottom() - h - (float) sequence[(size_t) n].note / range * (r.getHeight() - h);
+        const juce::Rectangle<float> note (r.getX() + (float) i * w, y, juce::jmax (2.0f, w * (float) p.length - 1.0f), h);
+        g.setColour (Colours::accent.withAlpha (p.on ? 0.9f : 0.35f));
+        g.fillRoundedRectangle (note.getIntersection (r), 1.5f);
+    }
+}
+
 void SFTunePlayerEditor::timerCallback()
 {
+    arpView.set (proc.readArpParams());
     if (proc.uiChangeCounter.load() != lastUiCounter) refreshFromProcessor();
     if (proc.libraryIndexCounter.load() != libraryIndexSeen) { libraryIndexSeen = proc.libraryIndexCounter.load(); rebuildFilter(); }
 
@@ -969,6 +1035,7 @@ void SFTunePlayerEditor::paint (juce::Graphics& g)
     drawPanel (g, slotPanel, "");
     drawPanel (g, envPanel, proc.getNumLayers() > 1 ? "AMP ENVELOPE  (all layers)" : "AMP ENVELOPE");
     drawPanel (g, playPanel, proc.getNumLayers() > 1 ? "PLAY MODE / PORTAMENTO  (all layers)" : "PLAY MODE / PORTAMENTO");
+    drawPanel (g, arpPanel, "ARPEGGIATOR");
     drawPanel (g, outPanel, "OUTPUT / TUNING");
 
     if (libPanel.getHeight() > 0)
@@ -1091,7 +1158,7 @@ void SFTunePlayerEditor::resized()
     statusLabel.setBounds (right.removeFromBottom (22));
     right.removeFromBottom (6);
 
-    const int panelH = (right.getHeight() - 8) * 56 / 100;
+    const int panelH = (right.getHeight() - 8) * 53 / 100;
     auto top = right.removeFromTop (panelH);
     right.removeFromTop (8);
     auto bottom = right;
@@ -1099,6 +1166,8 @@ void SFTunePlayerEditor::resized()
     envPanel  = top.removeFromLeft (top.getWidth() / 2 - 4);
     top.removeFromLeft (8);
     playPanel = top;
+    arpPanel  = bottom.removeFromLeft (bottom.getWidth() / 2 - 4);
+    bottom.removeFromLeft (8);
     outPanel  = bottom;
 
     auto place = [] (juce::Rectangle<int> r, std::initializer_list<Knob*> ks)
@@ -1132,6 +1201,22 @@ void SFTunePlayerEditor::resized()
         glideCurveBox.setBounds (r.removeFromTop (26));
         r.removeFromTop (8);
         perOctaveToggle.setBounds (r.removeFromTop (24));
+    }
+    {
+        auto r = arpPanel.reduced (10, 8);
+        arpToggle.setBounds (r.removeFromTop (22).removeFromRight (56));
+        place (r.removeFromRight (juce::jmin (110, r.getWidth() / 3)), { &arpLength });
+        r.removeFromRight (8);
+        const int rowH = juce::jmin (28, r.getHeight() / 3);
+        for (auto [l, cb] : { std::pair<juce::Label*, juce::ComboBox*> { &arpModeLabel, &arpModeBox }, { &arpRateLabel, &arpRateBox }, { &arpOctavesLabel, &arpOctavesBox } })
+        {
+            auto row = r.removeFromTop (rowH).withTrimmedBottom (4);
+            l->setBounds (row.removeFromLeft (58));
+            cb->setBounds (row);
+        }
+        r.removeFromTop (4);
+        arpView.setVisible (r.getHeight() >= 30);
+        arpView.setBounds (r);
     }
     {
         auto r = outPanel.reduced (10, 8);

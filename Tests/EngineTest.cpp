@@ -1,8 +1,11 @@
 // Offline engine test: loads soundfonts + tunings, renders notes and measures the pitch.
+#include "Arpeggiator.h"
 #include "SynthEngine.h"
 #include "UpdateChecker.h"
 #include <cmath>
 #include <cstdio>
+#include <map>
+#include <set>
 
 static int failures = 0;
 
@@ -284,6 +287,150 @@ int main (int argc, char** argv)
         check ("Octave leaves unpitched sounds alone", fr (e2, 40), drum);
         renderEvents (e2, sr, 1.2, { { 0.0, juce::MidiMessage::noteOn (1, 69, (juce::uint8) 100) }, { 0.2, juce::MidiMessage::noteOff (1, 69) } });
         checkTrue ("Octave: note-off releases the note", e2.activeVoiceCount() == 0);
+    }
+
+    // ---------------- Arpeggiator ----------------
+    {
+        using MM = juce::MidiMessage;
+        struct Ev { double at; MM m; };                 // seconds in, quarter notes (120 bpm) out
+        struct Note { int note; double start, end; };
+        // 'host': quarter-note position at the first sample, or NaN when stopped. 'loopAt': jumps back to 0 there.
+        auto run = [] (Arpeggiator& a, ArpParams p, std::vector<Ev> evs, double seconds, double host = std::nan (""), double loopAt = 1.0e9)
+        {
+            const double fs = 48000.0; const int block = 441;
+            std::vector<Note> notes; std::map<int, size_t> open;
+            double ppq = host;
+            for (int pos = 0; pos < (int) (seconds * fs); pos += block)
+            {
+                juce::MidiBuffer m;
+                for (auto& e : evs) { const int s = (int) (e.at * fs); if (s >= pos && s < pos + block) m.addEvent (e.m, s - pos); }
+                const double now = ppq;
+                a.process (m, block, fs, 120.0, std::isnan (host) ? nullptr : &now, p, 60);
+                for (const auto meta : m)
+                {
+                    const auto msg = meta.getMessage(); const double t = (pos + meta.samplePosition) / fs * 2.0;
+                    if (msg.isNoteOn()) { open[msg.getNoteNumber()] = notes.size(); notes.push_back ({ msg.getNoteNumber(), t, -1.0 }); }
+                    if (msg.isNoteOff()) { auto it = open.find (msg.getNoteNumber()); if (it != open.end()) { notes[it->second].end = t; open.erase (it); } }
+                }
+                ppq += block / fs * 2.0;
+                if (ppq >= loopAt) ppq -= loopAt;
+            }
+            return notes;
+        };
+        auto on  = [] (double t, int n, int ch = 1) { return Ev { t, MM::noteOn (ch, n, (juce::uint8) 90) }; };
+        auto off = [] (double t, int n, int ch = 1) { return Ev { t, MM::noteOff (ch, n) }; };
+        auto names = [] (const std::vector<Note>& ns) { juce::String s; for (auto& n : ns) s << n.note << " "; return s.trim(); };
+        auto near = [] (double a, double b) { return std::abs (a - b) < 0.0002; };
+        const std::vector<Ev> chord { on (0.0, 60), on (0.0, 67), on (0.0, 64), off (1.25, 60), off (1.25, 64), off (1.25, 67) };    // 5 eighths
+        ArpParams p; p.on = true;
+
+        const char* expected[] = { "60 64 67 60 64", "67 64 60 67 64", "60 64 67 64 60", "67 64 60 64 67", "60 67 64 60 67" };
+        for (int mode = 0; mode < 5; ++mode)
+            for (double host : { std::nan (""), 8.0, 7.9999999 })
+            {
+                Arpeggiator a; p.mode = mode;
+                const auto ns = run (a, p, chord, 2.0, host);
+                bool grid = ns.size() == 5;
+                for (size_t i = 0; grid && i < ns.size(); ++i) grid = near (ns[i].start, 0.5 * (double) i) && near (ns[i].end, 0.5 * (double) i + 0.5);
+                checkTrue (("Arp " + ArpParams::modeNames()[mode] + (std::isnan (host) ? " (stopped)" : " (playing)")).toRawUTF8(), names (ns) == expected[mode] && grid, names (ns));
+            }
+
+        p.mode = ArpParams::upDown;
+        for (double length : { 0.05, 0.4, 1.2, 2.0 })
+        {
+            Arpeggiator a; p.length = length;
+            const auto ns = run (a, p, chord, 3.0, 0.0);
+            bool good = ns.size() == 5;
+            for (size_t i = 0; good && i < ns.size(); ++i) good = near (ns[i].start, 0.5 * (double) i) && near (ns[i].end, 0.5 * (double) i + 0.5 * length);
+            checkTrue (("Arp note length " + juce::String (length * 100) + " %").toRawUTF8(), good);
+        }
+        {
+            Arpeggiator a; p.length = 2.0;
+            const auto ns = run (a, p, { on (0.0, 60), off (1.0, 60) }, 2.0);
+            bool good = ns.size() == 4;
+            for (size_t i = 0; good && i < ns.size(); ++i) good = ns[i].end > ns[i].start && (i == 3 || ns[i].end <= ns[i + 1].start);
+            checkTrue ("Arp: one key with long notes repeats without hanging", good);
+        }
+        p.length = 1.0; p.mode = ArpParams::up;
+        for (auto& r : ArpParams::rates())
+        {
+            Arpeggiator a; p.step = r.quarters;
+            const auto ns = run (a, p, { on (0.0, 60), on (0.0, 64) }, 8.0, 0.0);
+            bool good = (int) ns.size() == (int) std::ceil (16.0 / r.quarters - 1.0e-6) || (int) ns.size() == (int) std::ceil (16.0 / r.quarters - 1.0e-6) + 1;
+            for (size_t i = 0; good && i < ns.size(); ++i) good = near (ns[i].start, r.quarters * (double) i);
+            checkTrue (("Arp rate " + juce::String (r.name)).toRawUTF8(), good, juce::String ((int) ns.size()) + " notes");
+        }
+        p.step = 0.5;
+        {
+            Arpeggiator a; p.octaves = 3; p.keysPerOctave = 19;
+            const auto ns = run (a, p, { on (0.0, 40), on (0.0, 45), off (1.5, 40), off (1.5, 45) }, 2.0);
+            checkTrue ("Arp octaves follow the tuning (19 keys)", names (ns) == "40 45 59 64 78 83", names (ns));
+            p.octaves = 4; p.keysPerOctave = 12;
+            Arpeggiator b;
+            checkTrue ("Arp octaves stop at the top key", names (run (b, p, { on (0.0, 110), off (1.0, 110) }, 1.5)) == "110 122 110 122");
+            p.octaves = 1;
+        }
+        {
+            Arpeggiator a;                              // 30 ms late: starts at once, then on the beat
+            const auto ns = run (a, p, { on (0.03, 60), on (0.035, 64) }, 0.95, 0.0);
+            checkTrue ("Arp: a late key joins the beat", ns.size() == 4 && near (ns[0].start, 0.06) && near (ns[1].start, 0.5) && near (ns[2].start, 1.0));
+            Arpeggiator b;                              // 30 ms early
+            const auto e = run (b, p, { on (0.22, 60), on (0.225, 64) }, 0.95, 0.0);
+            checkTrue ("Arp: an early key is not doubled on the beat", e.size() == 3 && near (e[0].start, 0.44) && near (e[1].start, 1.0));
+            Arpeggiator c;                              // looping over 2 quarters with the keys held
+            const auto l = run (c, p, { on (0.0, 60), on (0.0, 64) }, 4.0, 0.0, 2.0);
+            bool closed = true; for (size_t i = 0; i + 2 < l.size(); ++i) closed = closed && l[i].end > l[i].start && l[i].end - l[i].start < 0.6;
+            checkTrue ("Arp: looping playback keeps going, no hanging notes", l.size() >= 15 && l.size() <= 17 && closed, juce::String ((int) l.size()));
+        }
+        {
+            Arpeggiator a; p.mode = ArpParams::random;
+            const auto ns = run (a, p, { on (0.0, 60), on (0.0, 64), on (0.0, 67) }, 20.0);
+            bool repeats = false; std::set<int> seen;
+            for (size_t i = 0; i < ns.size(); ++i) { seen.insert (ns[i].note); repeats = repeats || (i > 0 && ns[i].note == ns[i - 1].note); }
+            checkTrue ("Arp random: every key, none twice in a row", seen.size() == 3 && ! repeats);
+            p.mode = ArpParams::up;
+        }
+        {
+            Arpeggiator a; auto o = p; o.on = false;
+            const auto plain = run (a, o, { on (0.1, 60), on (0.1, 64) }, 0.5);
+            checkTrue ("Arp off: keys pass straight through", names (plain) == "60 64" && near (plain[0].start, 0.2));
+            const auto started = run (a, p, {}, 0.95);     // switched on with the keys still down
+            checkTrue ("Arp switched on while keys are held", names (started) == "60 64 60 64");
+            const auto stopped = run (a, o, {}, 0.5);
+            checkTrue ("Arp switched off: silence", stopped.empty());
+        }
+        {
+            Arpeggiator a;
+            const auto ns = run (a, p, { on (0.0, 60, 16), off (0.65, 60, 16) }, 1.0);
+            checkTrue ("Arp leaves the preview sound alone", ns.size() == 1 && near (ns[0].end, 1.3));
+            Arpeggiator b;
+            const auto s = run (b, p, { on (0.0, 60), { 0.6, MM::allNotesOff (1) } }, 1.0);
+            checkTrue ("Arp: all notes off stops it", s.size() == 3 && s.back().end > 0);
+        }
+        // overlapping notes slide with Max Voices 1
+        {
+            SynthEngine e; e.prepare (sr);
+            juce::String loadError;
+            e.setBank (SoundBankLoader::load (dir.getChildFile ("sine.sf2"), loadError), 0);
+            auto freqAfterStep = [&] (double length)
+            {
+                EngineParams q; q.maxPoly = 1; q.glideTime = 1.0f; q.attack = 0.001f; e.setParams (q); e.allNotesOff (true);
+                Arpeggiator a; auto o = p; o.length = length; o.step = 1.0;
+                const int block = 256; juce::AudioBuffer<float> out (2, block * 200), tmp (2, block);
+                for (int b = 0; b < 200; ++b)
+                {
+                    juce::MidiBuffer m;
+                    if (b == 0) { m.addEvent (MM::noteOn (1, 57, (juce::uint8) 100), 0); m.addEvent (MM::noteOn (1, 69, (juce::uint8) 100), 0); }
+                    a.process (m, block, sr, 120.0, nullptr, o, -1);
+                    e.render (tmp, m);
+                    for (int c = 0; c < 2; ++c) out.copyFrom (c, b * block, tmp, c, 0, block);
+                }
+                return measureFreq (out, sr, (int) (0.52 * sr), (int) (0.57 * sr));
+            };
+            const double sliding = freqAfterStep (1.2), jumping = freqAfterStep (0.9);
+            checkTrue ("Arp length 120 % + Max Voices 1: slides", sliding > 215 && sliding < 260, juce::String (sliding, 1) + " Hz");
+            checkTrue ("Arp length 90 %: jumps", std::abs (jumping - 440.0) < 5.0, juce::String (jumping, 1) + " Hz");
+        }
     }
 
     // ---------------- Updater ----------------

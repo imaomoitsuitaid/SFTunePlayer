@@ -251,13 +251,13 @@ int main (int argc, char** argv)
 
         sp->recallQuickPreset (0);
         bool previewed = false;
-        for (int i = 0; i < 40; ++i) { pump (25); if (sp->keyboardState.isNoteOn (1, 60)) previewed = true; if (previewed && ! sp->isLoading()) break; }
+        for (int i = 0; i < 40; ++i) { pump (25); if (sp->keyboardState.isNoteOn (Arpeggiator::previewChannel, 60)) previewed = true; if (previewed && ! sp->isLoading()) break; }
         ok (sp->getSoundFile().getFileName() == "sine.sf2", "recall slot 1 -> sine.sf2");
         ok ((int) voicesP->convertFrom0to1 (voicesP->getValue()) == 1, "recall slot 1 -> Max Voices = Mono");
         ok (sp->getOctave() == 1, "recall slot 1 -> octave +1");
         ok (previewed, "preview note (C4) played after recall");
         pump (900);
-        ok (! sp->keyboardState.isNoteOn (1, 60), "preview note released");
+        ok (! sp->keyboardState.isNoteOn (Arpeggiator::previewChannel, 60), "preview note released");
         sp->recallQuickPreset (1);
         for (int i = 0; i < 40 && (sp->isLoading() || sp->getSoundFile() != files[0]); ++i) pump (50);
         ok (sp->getSoundFile() == files[0] && (int) voicesP->convertFrom0to1 (voicesP->getValue()) == 8, "recall slot 2 -> other file, 8 voices");
@@ -459,8 +459,8 @@ int main (int argc, char** argv)
                     }
                 // a second preview is not cut off by the timer of the first
                 sp->previewSound(); pump (450); sp->previewSound(); pump (350);
-                ok (sp->keyboardState.isNoteOn (1, 60), "quick second press plays its full length");
-                pump (700); ok (! sp->keyboardState.isNoteOn (1, 60), "and is released");
+                ok (sp->keyboardState.isNoteOn (Arpeggiator::previewChannel, 60), "quick second press plays its full length");
+                pump (700); ok (! sp->keyboardState.isNoteOn (Arpeggiator::previewChannel, 60), "and is released");
                 sp->settings->setPreviewEnabled (false);
                 sp->recallQuickPreset (8); settle(); sp->addLayer(); sp->setLayerMuted (1, true); pump (200);
             }
@@ -518,6 +518,45 @@ int main (int argc, char** argv)
                 sp->recallQuickPreset (8); settle(); sp->addLayer(); sp->setLayerMuted (1, true); pump (200);
             }
 
+            // arpeggiator inside the plug-in: host tempo and position, presets leave it alone, projects keep it
+            {
+                struct Head : juce::AudioPlayHead
+                {
+                    double ppq = 0;
+                    juce::Optional<PositionInfo> getPosition() const override
+                    { PositionInfo i; i.setBpm (60.0); i.setPpqPosition (ppq); i.setIsPlaying (true); return i; }
+                } head;
+                const auto before = sp->apvts.copyState();
+                sp->recallQuickPreset (0); settle();
+                set ("octave", 0); set ("gain", 0); set ("attack", 0.001f); set ("release", 0.01f); set ("sustain", 1);
+                set ("arpOn", 1); set ("arpMode", 2); set ("arpRate", 5); set ("arpLength", 0.4f); pump (50);     // up + down, 1/4 = 1 s at 60 bpm
+                sp->setPlayHead (&head);
+                std::vector<float> x; juce::AudioBuffer<float> b (2, 480);
+                for (int blk = 0; blk < 300; ++blk)
+                {
+                    juce::MidiBuffer m; head.ppq = blk * 0.01;
+                    if (blk == 0) for (int n : { 69, 73, 76 }) m.addEvent (juce::MidiMessage::noteOn (1, n, (juce::uint8) 100), 0);
+                    sp->processBlock (b, m);
+                    x.insert (x.end(), b.getReadPointer (0), b.getReadPointer (0) + 480);
+                }
+                sp->setPlayHead (nullptr);
+                auto freq = [&] (double t) { int c = 0; const int s0 = (int) (t * 48000); for (int i = s0 + 1; i < s0 + 9600; ++i) if (x[(size_t) i - 1] < 0 && x[(size_t) i] >= 0) ++c; return c * 5.0; };
+                auto level = [&] (double t) { float top = 0; for (int i = 0; i < 9600; ++i) top = std::max (top, std::abs (x[(size_t) (t * 48000) + (size_t) i])); return top; };
+                ok (std::abs (freq (0.1) - 440) < 8 && std::abs (freq (1.1) - 554) < 8 && std::abs (freq (2.1) - 659) < 8, "arpeggio follows the host's tempo");
+                ok (level (0.1) > 0.02f && level (0.6) < 0.002f && level (1.6) < 0.002f, "note length 40 %: silence between the notes");
+                { juce::MidiBuffer m; m.addEvent (juce::MidiMessage::allNotesOff (1), 0); sp->processBlock (b, m); }
+
+                sp->recallQuickPreset (1); settle(); sp->recallQuickPreset (8); settle();
+                ok (get ("arpOn") > 0.5f && juce::roundToInt (get ("arpMode")) == 2 && std::abs (get ("arpLength") - 0.4f) < 0.01f, "presets leave the arpeggiator alone");
+                juce::MemoryBlock saved; sp->getStateInformation (saved);
+                set ("arpOn", 0); set ("arpLength", 1);
+                sp->setStateInformation (saved.getData(), (int) saved.getSize()); settle();
+                ok (get ("arpOn") > 0.5f && std::abs (get ("arpLength") - 0.4f) < 0.01f, "the project keeps the arpeggiator");
+                sp->addUndoStep(); set ("arpLength", 1.5f); pump (50); sp->undo(); settle();
+                ok (std::abs (get ("arpLength") - 0.4f) < 0.01f, "undo covers the arpeggiator");
+                sp->addLayer(); pump (200);
+            }
+
             const juce::Component* chip = nullptr;
             int chips = 0;
             for (auto* c : ed->getChildren()) if (auto* t = dynamic_cast<juce::SettableTooltipClient*> (c)) if (t->getTooltip().startsWith ("Layer ") && c->isVisible()) { ++chips; chip = c; }
@@ -528,6 +567,12 @@ int main (int argc, char** argv)
     juce::File out (argv[2]); out.deleteFile();
     juce::FileOutputStream os (out);
     juce::PNGImageFormat().writeImageToStream (img, os);
+    {
+        ed->setSize (980, 740);
+        juce::File small (juce::String (argv[2]) + ".small.png"); small.deleteFile();
+        juce::FileOutputStream s (small);
+        juce::PNGImageFormat().writeImageToStream (ed->createComponentSnapshot (ed->getLocalBounds(), true, 1.0f), s);
+    }
     std::printf ("snapshot %dx%d\n", img.getWidth(), img.getHeight());
     ed.reset();
     return 0;

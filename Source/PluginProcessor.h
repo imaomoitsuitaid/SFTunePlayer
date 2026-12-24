@@ -1,5 +1,6 @@
 #pragma once
 #include <juce_audio_processors/juce_audio_processors.h>
+#include "Arpeggiator.h"
 #include "SynthEngine.h"
 #include "GlobalSettings.h"
 #include <functional>
@@ -127,6 +128,7 @@ public:
     bool tuningUsesBaseNote() const { return tuningKind == TuningKind::scala; }
     double getKeyFrequency (int key) const;     // from the tuning, without the octave setting
     int getOctave() const;
+    ArpParams readArpParams() const;
 
     juce::AudioProcessorValueTreeState apvts;
     juce::MidiKeyboardState keyboardState;
@@ -140,6 +142,8 @@ private:
     void pushTuning (const TuningTable& t);
     EngineParams readParams() const;
 
+    Arpeggiator arp;                    // audio thread only
+    std::atomic<int> arpOctaveKeys { 12 };
     juce::CriticalSection engineLock;   // audio thread only ever try-locks
 
     struct Layer
@@ -190,7 +194,8 @@ private:
 
     void installBank (Layer&, std::shared_ptr<SoundBank> newBank, const juce::File& f, int preset, const juce::String& warnings);
     std::shared_ptr<std::atomic<bool>> alive = std::make_shared<std::atomic<bool>> (true);
-    int previewNoteOn = -1, previewCount = 0;
+    std::atomic<int> previewNoteOn { -1 };
+    int previewCount = 0;
     bool previewPending = false;
     void applyState (const juce::ValueTree& state, bool syncLoad, bool preview, bool clearEmptyLayers = false);
 

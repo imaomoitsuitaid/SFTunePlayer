@@ -88,6 +88,14 @@ private:
         juce::Rectangle<int> muteArea() const { return getLocalBounds().withTrimmedRight (removable ? 26 : 4).removeFromRight (26); }
     };
 
+    // how the arpeggio will look in a piano roll (for the chord C E G)
+    struct ArpView : public juce::Component
+    {
+        ArpParams params;
+        void set (const ArpParams&);
+        void paint (juce::Graphics&) override;
+    };
+
     void timerCallback() override;
     void refreshLayers();
     void refreshSlots();
@@ -165,6 +173,15 @@ private:
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> fileEnvAttachment, perOctaveAttachment;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> glideModeAttachment, glideCurveAttachment;
 
+    // arpeggiator
+    Knob arpLength;
+    juce::ToggleButton arpToggle { "On" };
+    juce::ComboBox arpModeBox, arpRateBox, arpOctavesBox;
+    juce::Label arpModeLabel, arpRateLabel, arpOctavesLabel;
+    ArpView arpView;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> arpToggleAttachment;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> arpModeAttachment, arpRateAttachment, arpOctavesAttachment;
+
     juce::SharedResourcePointer<UpdateChecker> updater;
     juce::TextButton updateButton;
     juce::Label versionLabel;
@@ -172,7 +189,7 @@ private:
     juce::MidiKeyboardComponent keyboard;
     std::unique_ptr<juce::FileChooser> chooser;
 
-    juce::Rectangle<int> libPanel, envPanel, playPanel, outPanel, slotPanel;
+    juce::Rectangle<int> libPanel, envPanel, playPanel, arpPanel, outPanel, slotPanel;
     int lastUiCounter = -1;
     std::atomic<int> lastNote { -1 };
     int shownNote = -2, shownOctave = 0;
