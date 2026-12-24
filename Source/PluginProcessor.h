@@ -98,7 +98,8 @@ public:
     juce::String getSoundFileName() const { return soundFile.getFileName(); }
     juce::String getTuningName() const;
     bool tuningUsesBaseNote() const { return tuningKind == TuningKind::scala; }
-    double getKeyFrequency (int key) const;
+    double getKeyFrequency (int key) const;     // from the tuning, without the octave setting
+    int getOctave() const;
 
     juce::AudioProcessorValueTreeState apvts;
     juce::MidiKeyboardState keyboardState;

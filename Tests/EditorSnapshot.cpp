@@ -63,6 +63,23 @@ int main (int argc, char** argv)
                 "Max Voices maximum is 32, old value 64 becomes 32");
         }
 
+        // octave buttons
+        {
+            auto* octP = dynamic_cast<juce::RangedAudioParameter*> (sp->apvts.getParameter ("octave"));
+            auto press = [&] (const char* t)
+            {
+                for (auto* c : ed->getChildren())
+                    if (auto* b = dynamic_cast<juce::TextButton*> (c)) if (b->getButtonText() == t) b->onClick();
+                pump (100);
+            };
+            auto lit = [&] { juce::String s; for (auto* c : ed->getChildren()) if (auto* b = dynamic_cast<juce::TextButton*> (c)) if (b->getToggleState()) s << b->getButtonText() << " "; return s.trim(); };
+            ok (sp->getOctave() == 0 && lit() == "0", "octave starts at 0");
+            press ("+2"); ok (sp->getOctave() == 2 && lit() == "+2", "octave button +2");
+            press ("-1"); ok (sp->getOctave() == -1 && lit() == "-1", "octave button -1");
+            octP->setValueNotifyingHost (octP->convertTo0to1 (1)); pump (100);
+            ok (lit() == "+1", "host automation moves the lit button");
+        }
+
         // favourites (files)
         for (int i = 0; i < 8; ++i) sp->settings->clearSlot (i);
         for (auto& f : files) if (sp->settings->isFavourite (f)) sp->settings->toggleFavourite (f);   // left over from an earlier run
@@ -186,7 +203,8 @@ int main (int argc, char** argv)
 
         // quick presets: slot 1 = sine + Mono ; slot 2 = another file + 8 voices
         voicesP->setValueNotifyingHost (voicesP->convertTo0to1 (1));
-        sp->saveQuickPreset (0);
+        sp->saveQuickPreset (0);       // saved with octave +1
+        sp->apvts.getParameter ("octave")->setValueNotifyingHost (0.5f);
         sp->loadSoundFileAsync (files[0]);
         for (int i = 0; i < 40 && sp->isLoading(); ++i) pump (50);
         voicesP->setValueNotifyingHost (voicesP->convertTo0to1 (8));
@@ -199,6 +217,7 @@ int main (int argc, char** argv)
         for (int i = 0; i < 40; ++i) { pump (25); if (sp->keyboardState.isNoteOn (1, 60)) previewed = true; if (previewed && ! sp->isLoading()) break; }
         ok (sp->getSoundFile().getFileName() == "sine.sf2", "recall slot 1 -> sine.sf2");
         ok ((int) voicesP->convertFrom0to1 (voicesP->getValue()) == 1, "recall slot 1 -> Max Voices = Mono");
+        ok (sp->getOctave() == 1, "recall slot 1 -> octave +1");
         ok (previewed, "preview note (C4) played after recall");
         pump (900);
         ok (! sp->keyboardState.isNoteOn (1, 60), "preview note released");

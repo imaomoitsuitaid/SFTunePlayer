@@ -10,6 +10,7 @@ struct EngineParams
     float attack = 0.005f, decay = 0.3f, sustain = 0.8f, release = 0.3f; // seconds / 0..1
     float gainDb = 0.0f;
     float bendRangeSemis = 2.0f;
+    int   octave = 0;               // transposes new notes by whole octaves (exactly 2:1 in every tuning)
 
     // ---- play mode / portamento ----
     int   maxPoly = 32;             // simultaneous notes; 1 = mono (legato)
@@ -62,10 +63,13 @@ private:
         bool  fastRelease = false;
     };
 
+    static constexpr double noPitch = -1000.0;
     void handleMidi (const juce::MidiMessage& m);
     void noteOn (int ch, int note, int vel);
     void noteOff (int ch, int note);
-    void startVoice (const Region& r, int ch, int note, int vel, bool releaseTrig, double glideFromPitch = -1.0);
+    void startVoice (const Region& r, int ch, int note, int vel, bool releaseTrig, double glideFromPitch = noPitch);
+    double notePitch (int note) const { return tuning.semitones (note) + 12.0 * params.octave; }
+    int  regionKey (int note) const;           // key used to choose samples, following the octave setting
     void startGlide (Voice& v, double fromPitch, double toPitch);
     void retargetHeldVoices (int newNote);     // mono legato: move sounding voices to a new key
     bool isHeld (const Voice& v) const { return v.active && ! v.isReleaseTrigger && v.stage != Voice::release && (v.keyDown || v.sustainedByPedal); }

@@ -247,6 +247,26 @@ SFTunePlayerEditor::SFTunePlayerEditor (SFTunePlayerProcessor& p)
     loadTuningButton.onClick  = [this] { chooseFile (false); };
     resetTuningButton.onClick = [this] { proc.resetTuning(); showMessage ("Tuning reset to 12-TET", false); };
 
+    // ---- octave: one tap per setting ----
+    addAndMakeVisible (octaveLabel);
+    octaveLabel.setText ("Octave", juce::dontSendNotification);
+    octaveLabel.setJustificationType (juce::Justification::centredRight);
+    octaveLabel.setColour (juce::Label::textColourId, Colours::dim);
+    for (int oct = -2; oct <= 2; ++oct)
+    {
+        auto* b = octaveButtons.add (new juce::TextButton ((oct > 0 ? "+" : "") + juce::String (oct)));
+        addAndMakeVisible (b);
+        b->setColour (juce::TextButton::buttonOnColourId, Colours::accent.darker (0.35f));
+        b->setConnectedEdges ((oct > -2 ? juce::Button::ConnectedOnLeft : 0) | (oct < 2 ? juce::Button::ConnectedOnRight : 0));
+        b->onClick = [this, oct] { octaveAttachment->setValueAsCompleteGesture ((float) oct); };
+    }
+    octaveAttachment = std::make_unique<juce::ParameterAttachment> (*proc.apvts.getParameter ("octave"), [this] (float v)
+    {
+        for (int i = 0; i < octaveButtons.size(); ++i)
+            octaveButtons[i]->setToggleState (i - 2 == juce::roundToInt (v), juce::dontSendNotification);
+    });
+    octaveAttachment->sendInitialUpdate();
+
     for (auto* l : { &soundLabel, &tuningLabel, &statusLabel, &noteInfoLabel })
     {
         addAndMakeVisible (*l);
@@ -713,9 +733,11 @@ void SFTunePlayerEditor::timerCallback()
     if (proc.libraryIndexCounter.load() != libraryIndexSeen) { libraryIndexSeen = proc.libraryIndexCounter.load(); rebuildFilter(); }
 
     const int n = lastNote.load();
-    if (n != shownNote)
+    const int oct = proc.getOctave();
+    if (n != shownNote || oct != shownOctave)
     {
         shownNote = n;
+        shownOctave = oct;
         if (n >= 0)
         {
             const double f = proc.getKeyFrequency (n);
@@ -723,7 +745,8 @@ void SFTunePlayerEditor::timerCallback()
             if (f > 0.0)
             {
                 const double cents = 1200.0 * std::log2 (f / (440.0 * std::pow (2.0, (n - 69) / 12.0)));
-                s << juce::String (f, 2) << " Hz  (" << (cents >= 0 ? "+" : "") << juce::String (cents, 1) << " c)";
+                if (oct != 0) s << "oct " << (oct > 0 ? "+" : "") << oct << "  ";
+                s << juce::String (f * std::pow (2.0, oct), 2) << " Hz  (" << (cents >= 0 ? "+" : "") << juce::String (cents, 1) << " c)";
             }
             else s << "unmapped";
             noteInfoLabel.setText (s, juce::dontSendNotification);
@@ -830,6 +853,8 @@ void SFTunePlayerEditor::resized()
     loadTuningButton.setBounds (tunRow.removeFromLeft (180));
     tunRow.removeFromLeft (6);
     resetTuningButton.setBounds (tunRow.removeFromLeft (64));
+    for (int i = octaveButtons.size(); --i >= 0;) octaveButtons[i]->setBounds (tunRow.removeFromRight (36));
+    octaveLabel.setBounds (tunRow.removeFromRight (58));
     tunRow.removeFromLeft (10);
     tuningLabel.setBounds (tunRow);
     right.removeFromTop (8);

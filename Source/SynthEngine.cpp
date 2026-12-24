@@ -31,7 +31,7 @@ void SynthEngine::setTuning (const TuningTable& t)
     for (auto& v : voices)
         if (v.active && tuning.isMapped (v.note))
         {
-            v.pitch = v.glideTo = tuning.semitones (v.note);
+            v.pitch = v.glideTo = notePitch (v.note);
             v.gliding = false;
         }
     hasLastPitch = false;   // old pitch is in the previous tuning's units
@@ -103,12 +103,22 @@ void SynthEngine::handleMidi (const juce::MidiMessage& m)
     }
 }
 
+int SynthEngine::regionKey (int note) const
+{
+    const int shifted = juce::jlimit (0, 127, note + 12 * params.octave);
+    if (shifted == note) return note;
+    for (const auto& r : bank->presets[(size_t) presetIndex].regions)
+        if (r.trigger == Trigger::attack && r.keyTrack != 0.0f && shifted >= r.loKey && shifted <= r.hiKey) return shifted;
+    return note;    // the instrument has no samples up / down there: stretch the ones for the played key
+}
+
 void SynthEngine::noteOn (int ch, int note, int vel)
 {
     if (bank == nullptr || bank->presets.empty() || ! tuning.isMapped (note)) return;
     lastVelocity[(size_t) note] = vel;
     const auto& preset = bank->presets[(size_t) presetIndex];
-    const double newPitch = tuning.semitones (note);
+    const double newPitch = notePitch (note);
+    const int shiftedKey = regionKey (note);
     const bool mono = params.maxPoly <= 1;
 
     bool anotherKeyHeld = false;
@@ -153,7 +163,8 @@ void SynthEngine::noteOn (int ch, int note, int vel)
     // exclusive classes / off_by: silence voices cut by any region about to start
     for (const auto& r : preset.regions)
     {
-        if (r.trigger != Trigger::attack || note < r.loKey || note > r.hiKey || vel < r.loVel || vel > r.hiVel) continue;
+        const int key = r.keyTrack == 0.0f ? note : shiftedKey;
+        if (r.trigger != Trigger::attack || key < r.loKey || key > r.hiKey || vel < r.loVel || vel > r.hiVel) continue;
         if (r.exclusiveClass == 0) continue;
         for (auto& v : voices)
             if (v.active && v.region->offBy == r.exclusiveClass && v.stage != Voice::release)
@@ -166,21 +177,24 @@ void SynthEngine::noteOn (int ch, int note, int vel)
             enterRelease (v, true);
 
     // portamento from the previous note
-    double from = -1.0;
+    double from = noPitch;
     if (params.glideTime > 0.0f && hasLastPitch
         && (params.glideMode == EngineParams::GlideMode::always || anotherKeyHeld))
         from = lastPitch;
 
     for (const auto& r : preset.regions)
-        if (r.trigger == Trigger::attack && note >= r.loKey && note <= r.hiKey && vel >= r.loVel && vel <= r.hiVel)
+    {
+        const int key = r.keyTrack == 0.0f ? note : shiftedKey;     // unpitched sounds (drums) ignore the octave
+        if (r.trigger == Trigger::attack && key >= r.loKey && key <= r.hiKey && vel >= r.loVel && vel <= r.hiVel)
             startVoice (r, ch, note, vel, false, from);
+    }
 
     lastPitch = newPitch; hasLastPitch = true;
 }
 
 void SynthEngine::retargetHeldVoices (int newNote)
 {
-    const double target = tuning.semitones (newNote);
+    const double target = notePitch (newNote);
     for (auto& v : voices)
     {
         if (! isHeld (v)) continue;
@@ -206,7 +220,7 @@ void SynthEngine::noteOff (int ch, int note)
         if (any && tuning.isMapped (back))
         {
             retargetHeldVoices (back);
-            lastPitch = tuning.semitones (back);
+            lastPitch = notePitch (back);
             return;
         }
     }
@@ -221,9 +235,13 @@ void SynthEngine::noteOff (int ch, int note)
 
     if (bank == nullptr || bank->presets.empty() || ! tuning.isMapped (note)) return;
     const int vel = lastVelocity[(size_t) note];
+    const int shiftedKey = regionKey (note);
     for (const auto& r : bank->presets[(size_t) presetIndex].regions)
-        if (r.trigger == Trigger::release && note >= r.loKey && note <= r.hiKey && vel >= r.loVel && vel <= r.hiVel)
+    {
+        const int key = r.keyTrack == 0.0f ? note : shiftedKey;
+        if (r.trigger == Trigger::release && key >= r.loKey && key <= r.hiKey && vel >= r.loVel && vel <= r.hiVel)
             startVoice (r, ch, note, vel, true);
+    }
 }
 
 void SynthEngine::startGlide (Voice& v, double fromPitch, double toPitch)
@@ -282,8 +300,8 @@ void SynthEngine::startVoice (const Region& r, int ch, int note, int vel, bool r
     v.isReleaseTrigger = releaseTrig;
     v.pos = (double) r.start;
     v.startOrder = ++voiceCounter;
-    v.pitch = v.glideTo = tuning.semitones (note);
-    if (glideFromPitch >= 0.0) startGlide (v, glideFromPitch, v.pitch);
+    v.pitch = v.glideTo = notePitch (note);
+    if (glideFromPitch > noPitch) startGlide (v, glideFromPitch, v.pitch);
 
     const float velGain = std::pow ((float) vel / 127.0f, 2.0f);
     const float g = r.gain * velGain;

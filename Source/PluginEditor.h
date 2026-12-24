@@ -131,6 +131,9 @@ private:
 
     // sound / tuning
     juce::TextButton loadTuningButton { "Load SCL / KBM / TUN..." }, resetTuningButton { "12-TET" };
+    juce::OwnedArray<juce::TextButton> octaveButtons;     // -2 .. +2
+    juce::Label octaveLabel;
+    std::unique_ptr<juce::ParameterAttachment> octaveAttachment;
     juce::Label soundLabel, tuningLabel, statusLabel, noteInfoLabel;
 
     Knob attack, decay, sustain, release, gain, bend, baseNote, baseFreq;
@@ -152,7 +155,7 @@ private:
     juce::Rectangle<int> libPanel, envPanel, playPanel, outPanel, slotPanel;
     int lastUiCounter = -1;
     std::atomic<int> lastNote { -1 };
-    int shownNote = -2;
+    int shownNote = -2, shownOctave = 0;
     bool dragHover = false;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (SFTunePlayerEditor)

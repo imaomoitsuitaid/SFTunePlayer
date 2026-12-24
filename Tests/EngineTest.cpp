@@ -245,6 +245,47 @@ int main (int argc, char** argv)
         e.setParams (p);
     }
 
+    // ---------------- Octave ----------------
+    {
+        juce::String err;
+        const double sr = 48000.0;
+        auto fr = [&] (SynthEngine& en, int note) { en.allNotesOff (true); auto b = play (en, note, sr, 0.5, 0.6); return measureFreq (b, sr, (int) (0.1 * sr), (int) (0.45 * sr)); };
+        SynthEngine e; e.prepare (sr);
+        e.setBank (SoundBankLoader::load (dir.getChildFile ("sine.sf2"), err), 0);
+        EngineParams p;
+        for (int oct = -2; oct <= 2; ++oct)
+        {
+            p.octave = oct; e.setParams (p);
+            check (("Octave " + juce::String (oct) + ": A4").toRawUTF8(), fr (e, 69), 440.0 * std::pow (2.0, oct));
+        }
+        ScalaScale s19; s19.parse (dir.getChildFile ("19edo.scl").loadFileAsString(), err);
+        KeyboardMapping k; e.setTuning (TuningLoader::fromScala (s19, k));
+        p.octave = 1; e.setParams (p);
+        check ("Octave +1 in 19-EDO: key 65 is exactly 2:1", fr (e, 65), 2.0 * 261.6255653 * std::pow (2.0, 5.0 / 19.0));
+        e.setTuning (TuningTable::equalTemperament());
+
+        // glide keeps working below pitch 0 and ends in the shifted octave; note-off releases the right voice
+        p.octave = -2; p.maxPoly = 1; p.glideTime = 0.1f; e.setParams (p);
+        auto g = renderEvents (e, sr, 0.8, { { 0.0, juce::MidiMessage::noteOn (1, 69, (juce::uint8) 100) }, { 0.2, juce::MidiMessage::noteOn (1, 81, (juce::uint8) 100) },
+                                             { 0.75, juce::MidiMessage::noteOff (1, 81) }, { 0.76, juce::MidiMessage::noteOff (1, 69) } });
+        check ("Octave -2 with glide A4 -> A5", measureFreq (g, sr, (int) (0.45 * sr), (int) (0.7 * sr)), 220.0);
+
+        // key ranges: an instrument that only covers keys 60-71, plus an unpitched drum on key 40
+        auto bank = std::make_shared<SoundBank> (*SoundBankLoader::load (dir.getChildFile ("sine.sf2"), err));
+        auto proto = bank->presets[0].regions[0];
+        auto& regs = bank->presets[0].regions; regs.clear();
+        auto a = proto; a.loKey = 60; a.hiKey = 71; regs.push_back (a);
+        auto d = proto; d.loKey = d.hiKey = 40; d.keyTrack = 0.0f; regs.push_back (d);
+        SynthEngine e2; e2.prepare (sr); e2.setBank (bank, 0);
+        EngineParams q; e2.setParams (q);
+        const double drum = fr (e2, 40);
+        q.octave = 1; e2.setParams (q);
+        check ("Octave +1 beyond the sampled range still sounds", fr (e2, 69), 880.0);
+        check ("Octave leaves unpitched sounds alone", fr (e2, 40), drum);
+        renderEvents (e2, sr, 1.2, { { 0.0, juce::MidiMessage::noteOn (1, 69, (juce::uint8) 100) }, { 0.2, juce::MidiMessage::noteOff (1, 69) } });
+        checkTrue ("Octave: note-off releases the note", e2.activeVoiceCount() == 0);
+    }
+
     // ---------------- Updater ----------------
     checkTrue ("isNewer 1.0.1 > 1.0.0",   UpdateUtils::isNewer ("1.0.1", "1.0.0"));
     checkTrue ("isNewer v1.2.10 > 1.2.9", UpdateUtils::isNewer ("v1.2.10", "1.2.9"));

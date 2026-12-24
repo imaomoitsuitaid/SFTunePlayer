@@ -7,7 +7,7 @@ namespace ID
                               release = "release", gain = "gain", bendRange = "bendRange",
                               baseNote = "baseNote", baseFreq = "baseFreq",
                               voices = "voices", glideTime = "glideTime", glideMode = "glideMode",
-                              glideCurve = "glideCurve", glidePerOctave = "glidePerOctave";
+                              glideCurve = "glideCurve", glidePerOctave = "glidePerOctave", octave = "octave";
 }
 
 juce::AudioProcessorValueTreeState::ParameterLayout SFTunePlayerProcessor::createLayout()
@@ -46,6 +46,8 @@ juce::AudioProcessorValueTreeState::ParameterLayout SFTunePlayerProcessor::creat
     p.push_back (std::make_unique<AudioParameterChoice> (ParameterID { ID::glideMode, 1 },  "Glide Mode",  StringArray { "Legato", "Always" }, 0));
     p.push_back (std::make_unique<AudioParameterChoice> (ParameterID { ID::glideCurve, 1 }, "Glide Curve", StringArray { "Smooth", "Linear", "Exponential" }, 0));
     p.push_back (std::make_unique<AudioParameterBool>   (ParameterID { ID::glidePerOctave, 1 }, "Glide Time per Octave", false));
+    p.push_back (std::make_unique<AudioParameterInt> (ParameterID { ID::octave, 1 }, "Octave", -2, 2, 0,
+                     AudioParameterIntAttributes().withStringFromValueFunction ([] (int v, int) { return (v > 0 ? "+" : "") + String (v); })));
     return { p.begin(), p.end() };
 }
 
@@ -84,6 +86,7 @@ EngineParams SFTunePlayerProcessor::readParams() const
     p.release = apvts.getRawParameterValue (ID::release)->load();
     p.gainDb  = apvts.getRawParameterValue (ID::gain)->load();
     p.bendRangeSemis = apvts.getRawParameterValue (ID::bendRange)->load();
+    p.octave    = getOctave();
     p.maxPoly   = juce::jlimit (1, 32, (int) apvts.getRawParameterValue (ID::voices)->load());
     p.glideTime = apvts.getRawParameterValue (ID::glideTime)->load();
     if (p.glideTime < 0.0005f) p.glideTime = 0.0f;
@@ -428,6 +431,8 @@ void SFTunePlayerProcessor::resetTuning()
 }
 
 juce::String SFTunePlayerProcessor::getTuningName() const { return tuning.name; }
+
+int SFTunePlayerProcessor::getOctave() const { return juce::roundToInt (apvts.getRawParameterValue (ID::octave)->load()); }
 
 double SFTunePlayerProcessor::getKeyFrequency (int key) const
 {

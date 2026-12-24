@@ -143,6 +143,9 @@ bool UpdateChecker::doCheck()
 
 bool UpdateChecker::doDownload()
 {
+    // The last check may be hours old (it runs once per DAW session): fetch the newest release, not the one seen then.
+    if (! doCheck() || getState() != State::updateAvailable) return false;
+
     const auto info = getLatest();
     setState (State::downloading, "Downloading v" + info.version + "...");
 
