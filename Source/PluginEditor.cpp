@@ -132,6 +132,7 @@ void SFTunePlayerEditor::LibraryModel::listBoxItemClicked (int row, const juce::
         else                  ed.proc.settings->toggleFavourite (f);
         ed.libraryList.repaintRow (row);
     }
+    else ed.previewIfClickedAgain();
 }
 
 juce::String SFTunePlayerEditor::LibraryModel::getTooltipForRow (int row)
@@ -166,6 +167,7 @@ void SFTunePlayerEditor::PresetModel::listBoxItemClicked (int row, const juce::M
         ed.proc.settings->toggleFavouritePreset (ed.proc.getSoundFile(), ed.presetNames[ed.filteredPresets[(size_t) row]]);
         ed.presetList.repaintRow (row);
     }
+    else ed.previewIfClickedAgain();
 }
 
 // ============================================================================
@@ -567,8 +569,16 @@ bool SFTunePlayerEditor::isMouseDownOnIcons (juce::ListBox& list, int iconWidth)
     return list.getLocalBounds().contains (pos) && pos.x < list.getVisibleRowWidth() && list.getVisibleRowWidth() - pos.x < iconWidth;
 }
 
+// Clicking the row that is already selected changes nothing, but should still be heard.
+void SFTunePlayerEditor::previewIfClickedAgain()
+{
+    if (! clickHandled && ! proc.isLoading()) proc.previewSound();
+    clickHandled = false;
+}
+
 void SFTunePlayerEditor::loadSound (const juce::File& f, const juce::String& label)
 {
+    clickHandled = juce::ModifierKeys::getCurrentModifiers().isAnyMouseButtonDown();
     const int loadedIndex = label.isNotEmpty() && ! proc.isLoading() && f == proc.getSoundFile() ? proc.getPresetNames().indexOf (label) : -1;
     if (loadedIndex >= 0) { proc.selectPreset (loadedIndex); proc.previewSound(); }   // same file: no need to load it again
     else                  proc.loadSoundFileAsync (f, 0, true, label);
@@ -655,6 +665,7 @@ void SFTunePlayerEditor::presetSelectionChanged (int row)
     if (isMouseDownOnIcons (presetList, starZone)) return;
     const int preset = filteredPresets[(size_t) row];
     if (preset == proc.getPresetIndex()) return;
+    clickHandled = juce::ModifierKeys::getCurrentModifiers().isAnyMouseButtonDown();
     proc.selectPreset (preset);
     proc.previewSound();
 }

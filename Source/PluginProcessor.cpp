@@ -83,6 +83,7 @@ void SFTunePlayerProcessor::prepareToPlay (double sampleRate, int samplesPerBloc
     const juce::ScopedLock sl (engineLock);
     for (auto& l : layers) l->engine.prepare (sampleRate);
     mixBuffer.setSize (2, juce::jmax (samplesPerBlock, 4096));
+    delayedMidi.ensureSize (4096);
 }
 
 // 'value' returns a parameter's value by ID: the live parameters or the ones stored in a layer
@@ -130,7 +131,19 @@ void SFTunePlayerProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce
     keyboardState.processNextMidiBuffer (midi, 0, buffer.getNumSamples(), true);
 
     const juce::ScopedTryLock tl (engineLock);
-    if (! tl.isLocked()) { buffer.clear(); return; }   // a file is being swapped in
+    if (! tl.isLocked())    // a file is being swapped in: stay silent, but keep the notes for the next block
+    {
+        for (const auto m : midi) delayedMidi.addEvent (m.getMessage(), 0);
+        midi.clear();
+        buffer.clear();
+        return;
+    }
+    if (! delayedMidi.isEmpty())
+    {
+        delayedMidi.addEvents (midi, 0, -1, 0);         // equal times keep their order: older events first
+        midi.swapWith (delayedMidi);
+        delayedMidi.clear();
+    }
 
     const int numSamples = buffer.getNumSamples(), numChannels = juce::jmin (2, buffer.getNumChannels());
     buffer.clear();
@@ -370,9 +383,9 @@ void SFTunePlayerProcessor::previewSound()
     if (previewNoteOn >= 0) keyboardState.noteOff (1, previewNoteOn, 0.0f);
     previewNoteOn = note;
     keyboardState.noteOn (1, note, 0.8f);
-    juce::Timer::callAfterDelay (650, [this, note, alive = alive]
+    juce::Timer::callAfterDelay (650, [this, note, count = ++previewCount, alive = alive]
     {
-        if (! alive->load() || previewNoteOn != note) return;
+        if (! alive->load() || count != previewCount) return;      // a newer preview is sounding
         keyboardState.noteOff (1, note, 0.0f);
         previewNoteOn = -1;
     });
@@ -465,18 +478,18 @@ void SFTunePlayerProcessor::recallQuickPreset (int slot)
 }
 
 // Loads the "soundFile" / "preset" saved in 'source' into a layer.
-void SFTunePlayerProcessor::restoreLayerSound (Layer& l, const juce::ValueTree& source, bool syncLoad, bool preview)
+bool SFTunePlayerProcessor::restoreLayerSound (Layer& l, const juce::ValueTree& source, bool syncLoad, bool preview)
 {
     const auto path = source.getProperty ("soundFile").toString();
     const int preset = (int) source.getProperty ("preset", 0);
-    if (path.isEmpty()) return;
+    if (path.isEmpty()) return false;
     const juce::File sf (path);
     if (! sf.existsAsFile())
     {
         status = "File not found: " + path;
         statusError = true;
         ++uiChangeCounter;
-        return;
+        return false;
     }
     if (sf == l.soundFile && l.bank != nullptr)
     {
@@ -497,6 +510,7 @@ void SFTunePlayerProcessor::restoreLayerSound (Layer& l, const juce::ValueTree& 
         else { status = "Load failed: " + sf.getFileName() + " - " + err; statusError = true; ++uiChangeCounter; }
     }
     else loadIntoLayer (l, sf, preset, preview, {});
+    return true;
 }
 
 // Applies a complete saved state: parameters, layers, tuning. Used by DAW state recall and quick presets.
@@ -537,7 +551,9 @@ void SFTunePlayerProcessor::applyState (const juce::ValueTree& stateIn, bool syn
         apvts.replaceState (state);         // = the active layer's values
     setAudioActive (active);
 
-    for (int i = 0; i < count; ++i) restoreLayerSound (*layers[(size_t) i], saved.getChild (i), syncLoad, preview);
+    bool anySound = false;
+    for (int i = 0; i < count; ++i)
+        anySound = restoreLayerSound (*layers[(size_t) i], saved.getChild (i), syncLoad, false) || anySound;
 
     juce::String msg;
     const juce::File tf (state.getProperty ("tuningFile").toString());
@@ -549,6 +565,9 @@ void SFTunePlayerProcessor::applyState (const juce::ValueTree& stateIn, bool syn
     }
     else resetTuning();
     ++uiChangeCounter;
+
+    // once, with every layer and the tuning in place
+    if (preview && anySound) { previewPending = true; previewWhenLoaded(); }
 }
 
 void SFTunePlayerProcessor::setBrowseFolder (const juce::File& folder)

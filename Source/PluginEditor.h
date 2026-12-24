@@ -112,6 +112,7 @@ private:
     void selectRandomPreset();                  // PRESETS panel: one of the presets shown there
     void selectRandomSound();                   // library: any preset of any file
     void loadSound (const juce::File& f, const juce::String& presetLabel);   // empty label = the file's first preset
+    void previewIfClickedAgain();
     static bool isMouseDownOnIcons (juce::ListBox& list, int iconWidth);
     void setupKnob (Knob& k, const juce::String& paramID, const juce::String& text);
     void chooseFolder();
@@ -145,6 +146,7 @@ private:
     std::vector<int> filteredPresets;       // indices into presetNames
     int librarySizeSeen = -1;
     bool syncingSelection = false;
+    bool clickHandled = false;              // this mouse press already picked a new sound (which previews itself)
 
     // sound / tuning
     juce::TextButton loadTuningButton { "Load SCL / KBM / TUN..." }, resetTuningButton { "12-TET" };

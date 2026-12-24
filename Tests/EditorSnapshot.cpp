@@ -362,6 +362,44 @@ int main (int argc, char** argv)
             ok (sp->getNumLayers() == 1 && sp->getSoundFile().getFileName() == "sine.sf2", "project saved before layers existed opens as one sound");
 
             sp->recallQuickPreset (8); settle(); sp->addLayer(); sp->setLayerMuted (1, true); pump (200);
+            // every press on a saved preset or an already selected row is heard
+            {
+                sp->settings->setPreviewEnabled (true);
+                pump (900);
+                auto peak = [&]
+                {
+                    float top = 0; juce::AudioBuffer<float> b (2, 256);
+                    for (int k = 0; k < 60 && sp->isAnyLayerLoading(); ++k) pump (25);
+                    for (int blk = 0; blk < 40; ++blk) { juce::MidiBuffer m; sp->processBlock (b, m); top = std::max (top, b.getMagnitude (0, 256)); }
+                    return top;
+                };
+                auto quiet = [&] { pump (900); juce::AudioBuffer<float> b (2, 256); for (int blk = 0; blk < 200; ++blk) { juce::MidiBuffer m; sp->processBlock (b, m); } return b.getMagnitude (0, 256) < 0.001f; };
+                juce::Array<juce::TextButton*> slots;
+                for (auto* c : ed->getChildren())
+                    if (auto* b = dynamic_cast<juce::TextButton*> (c)) if (b->getTooltip().contains ("(right-click")) slots.add (b);
+                bool all = slots.size() == 4;                              // singles 1-3, layer 1
+                for (int round = 0; round < 2; ++round)
+                    for (auto* b : slots) { all = quiet() && all; b->onClick(); all = peak() > 0.05f && all; }
+                ok (all, "every saved single / layer preset button is heard, also when pressed twice");
+                sp->recallQuickPreset (0); quiet();
+                for (auto* c : ed->getChildren())
+                    if (auto* lb = dynamic_cast<juce::ListBox*> (c))
+                    {
+                        const juce::Point<float> pos (60.0f, 10.0f);
+                        const juce::MouseEvent e (juce::Desktop::getInstance().getMainMouseSource(), pos, juce::ModifierKeys::leftButtonModifier,
+                                                  1.0f, 0.0f, 0.0f, 0.0f, 0.0f, lb, lb, juce::Time::getCurrentTime(), pos, juce::Time::getCurrentTime(), 1, false);
+                        lb->getListBoxModel()->listBoxItemClicked (std::max (0, lb->getSelectedRow()), e);
+                        ok (peak() > 0.05f, "clicking the selected row again is heard");
+                        ok (quiet(), "and stops by itself");
+                    }
+                // a second preview is not cut off by the timer of the first
+                sp->previewSound(); pump (450); sp->previewSound(); pump (350);
+                ok (sp->keyboardState.isNoteOn (1, 60), "quick second press plays its full length");
+                pump (700); ok (! sp->keyboardState.isNoteOn (1, 60), "and is released");
+                sp->settings->setPreviewEnabled (false);
+                sp->recallQuickPreset (8); settle(); sp->addLayer(); sp->setLayerMuted (1, true); pump (200);
+            }
+
             const juce::Component* chip = nullptr;
             int chips = 0;
             for (auto* c : ed->getChildren()) if (auto* t = dynamic_cast<juce::SettableTooltipClient*> (c)) if (t->getTooltip().startsWith ("Layer ") && c->isVisible()) { ++chips; chip = c; }

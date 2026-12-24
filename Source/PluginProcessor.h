@@ -155,6 +155,7 @@ private:
     int numLayers = 1, activeLayer = 0;
     int audioActive = 0;                    // layer driven by the live parameters; -1 while switching
     juce::AudioBuffer<float> mixBuffer;
+    juce::MidiBuffer delayedMidi;           // audio thread: events of blocks skipped because engineLock was taken
     Layer& cur() const { return *layers[(size_t) activeLayer]; }
 
     std::map<juce::String, float> liveValues() const;
@@ -164,7 +165,7 @@ private:
     void clearLayer (Layer&);
     std::shared_ptr<SoundBank> findLoadedBank (const juce::File&, const Layer& except) const;
     void loadIntoLayer (Layer&, const juce::File&, int preset, bool preview, const juce::String& presetLabel);
-    void restoreLayerSound (Layer&, const juce::ValueTree& source, bool syncLoad, bool preview);
+    bool restoreLayerSound (Layer&, const juce::ValueTree& source, bool syncLoad, bool preview);
     void selectLayerPreset (Layer&, int index);
     void previewWhenLoaded();
     juce::ValueTree createState (bool withLayers);
@@ -180,7 +181,7 @@ private:
 
     void installBank (Layer&, std::shared_ptr<SoundBank> newBank, const juce::File& f, int preset, const juce::String& warnings);
     std::shared_ptr<std::atomic<bool>> alive = std::make_shared<std::atomic<bool>> (true);
-    int previewNoteOn = -1;
+    int previewNoteOn = -1, previewCount = 0;
     bool previewPending = false;
     void applyState (const juce::ValueTree& state, bool syncLoad, bool preview);
     juce::String status { "Choose a folder or open an SF2 / SFZ file" };
