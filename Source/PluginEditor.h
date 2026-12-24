@@ -97,7 +97,10 @@ private:
     void librarySelectionChanged (int row);
     void presetSelectionChanged (int row);
     void stepFile (int delta);
-    void selectRandomRow (juce::ListBox& list);
+    void selectRandomPreset();                  // PRESETS panel: one of the presets shown there
+    void selectRandomSound();                   // library: any preset of any file
+    void loadSound (const juce::File& f, const juce::String& presetLabel);   // empty label = the file's first preset
+    static bool isMouseDownOnIcons (juce::ListBox& list, int iconWidth);
     void setupKnob (Knob& k, const juce::String& paramID, const juce::String& text);
     void chooseFolder();
     void chooseFile (bool soundfont);

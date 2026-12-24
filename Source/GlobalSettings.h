@@ -25,6 +25,8 @@ public:
         favourites.removeEmptyStrings();
         favouritePresets.addLines (file().getValue ("favouritePresets"));
         favouritePresets.removeEmptyStrings();
+        randomExcluded.addLines (file().getValue ("randomExcluded"));
+        randomExcluded.removeEmptyStrings();
     }
 
     // ---- favourites (full paths) ----
@@ -49,6 +51,16 @@ public:
         const auto k = presetKey (f, presetName);
         if (favouritePresets.contains (k)) favouritePresets.removeString (k); else favouritePresets.add (k);
         file().setValue ("favouritePresets", favouritePresets.joinIntoString ("\n"));
+        sendChangeMessage();
+    }
+
+    // ---- files the library's Random button never picks from (full paths) ----
+    bool isExcludedFromRandom (const juce::File& f) const { return randomExcluded.contains (f.getFullPathName()); }
+    void toggleExcludedFromRandom (const juce::File& f)
+    {
+        const auto p = f.getFullPathName();
+        if (randomExcluded.contains (p)) randomExcluded.removeString (p); else randomExcluded.add (p);
+        file().setValue ("randomExcluded", randomExcluded.joinIntoString ("\n"));
         sendChangeMessage();
     }
 
@@ -82,5 +94,5 @@ private:
     {
         return f.getFullPathName() + "|" + presetName.replaceCharacters ("\r\n", "  ");
     }
-    juce::StringArray favourites, favouritePresets;
+    juce::StringArray favourites, favouritePresets, randomExcluded;
 };

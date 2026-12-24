@@ -23,6 +23,9 @@ static void drawPanel (juce::Graphics& g, juce::Rectangle<int> r, const juce::St
     g.drawText (title, r.reduced (12, 6).removeFromTop (16), juce::Justification::left);
 }
 
+// width of the clickable icons at the right end of a list row
+static constexpr int starZone = 30, fileIconZone = 66;
+
 static void drawStar (juce::Graphics& g, juce::Rectangle<float> r, bool filled)
 {
     juce::Path star;
@@ -58,6 +61,19 @@ void SFTunePlayerEditor::LibraryModel::paintListBoxItem (int row, juce::Graphics
     drawStar (g, r.removeFromRight (18).withSizeKeepingCentre (16, 16).toFloat(), item.preset >= 0 ? ed.proc.settings->isFavouritePreset (f, label)
                                                                                                     : ed.proc.settings->isFavourite (f));
     r.removeFromRight (6);
+    const bool excluded = item.preset < 0 && ed.proc.settings->isExcludedFromRandom (f);
+    if (item.preset < 0)
+    {
+        // Random on / off for this file
+        auto pill = r.removeFromRight (30).withSizeKeepingCentre (30, 16);
+        g.setColour (excluded ? Colours::dim.withAlpha (0.35f) : Colours::accent.withAlpha (0.6f));
+        g.drawRoundedRectangle (pill.toFloat().reduced (0.5f), 3.0f, 1.0f);
+        g.setColour (excluded ? Colours::dim.withAlpha (0.6f) : Colours::accent);
+        g.setFont (juce::FontOptions (10.0f, juce::Font::bold));
+        g.drawText ("RND", pill, juce::Justification::centred);
+        if (excluded) { g.setColour (Colours::error); g.drawLine ((float) pill.getX() + 3, (float) pill.getBottom() - 3, (float) pill.getRight() - 3, (float) pill.getY() + 3, 1.5f); }
+        r.removeFromRight (6);
+    }
     if (item.preset >= 0)
     {
         // a preset inside an SF2: bank:program badge, preset name, file name underneath
@@ -102,10 +118,16 @@ void SFTunePlayerEditor::LibraryModel::paintListBoxItem (int row, juce::Graphics
 void SFTunePlayerEditor::LibraryModel::listBoxItemClicked (int row, const juce::MouseEvent& e)
 {
     if (! ed.isValidRow (row)) return;
-    if (e.x > ed.libraryList.getVisibleRowWidth() - 34)
+    const auto item = ed.filtered[(size_t) row];
+    const auto f = ed.proc.getLibraryFiles()[item.file];
+    const int fromRight = ed.libraryList.getVisibleRowWidth() - e.x;
+    if (item.preset < 0 && fromRight >= starZone && fromRight < fileIconZone)
     {
-        const auto item = ed.filtered[(size_t) row];
-        const auto f = ed.proc.getLibraryFiles()[item.file];
+        ed.proc.settings->toggleExcludedFromRandom (f);
+        ed.libraryList.repaintRow (row);
+    }
+    else if (fromRight < starZone)
+    {
         if (item.preset >= 0) ed.proc.settings->toggleFavouritePreset (f, ed.proc.getLibraryPresets()[(size_t) item.preset].label);
         else                  ed.proc.settings->toggleFavourite (f);
         ed.libraryList.repaintRow (row);
@@ -139,7 +161,7 @@ void SFTunePlayerEditor::PresetModel::paintListBoxItem (int row, juce::Graphics&
 void SFTunePlayerEditor::PresetModel::listBoxItemClicked (int row, const juce::MouseEvent& e)
 {
     if (! juce::isPositiveAndBelow (row, (int) ed.filteredPresets.size())) return;
-    if (e.x > ed.presetList.getVisibleRowWidth() - 34)
+    if (ed.presetList.getVisibleRowWidth() - e.x < starZone)
     {
         ed.proc.settings->toggleFavouritePreset (ed.proc.getSoundFile(), ed.presetNames[ed.filteredPresets[(size_t) row]]);
         ed.presetList.repaintRow (row);
@@ -173,9 +195,9 @@ SFTunePlayerEditor::SFTunePlayerEditor (SFTunePlayerProcessor& p)
     openFileButton.onClick = [this] { chooseFile (true); };
     prevButton.onClick     = [this] { stepFile (-1); };
     nextButton.onClick     = [this] { stepFile (+1); };
-    randomFileButton.onClick   = [this] { selectRandomRow (libraryList); };
-    randomPresetButton.onClick = [this] { selectRandomRow (presetList); };
-    randomFileButton.setTooltip ("Pick a random file from the list above");
+    randomFileButton.onClick   = [this] { selectRandomSound(); };
+    randomPresetButton.onClick = [this] { selectRandomPreset(); };
+    randomFileButton.setTooltip ("Pick a random sound from all presets of all files. Click RND on a file to leave it out. Search and Favorites only narrow the choice.");
     randomPresetButton.setTooltip ("Pick a random preset from the list below");
 
     for (auto* l : { &folderLabel, &countLabel, &presetHeader }) { addAndMakeVisible (*l); l->setColour (juce::Label::textColourId, Colours::dim); }
@@ -514,9 +536,22 @@ void SFTunePlayerEditor::librarySelectionChanged (int row)
 {
     if (syncingSelection || ! isValidRow (row)) return;
     const auto item = filtered[(size_t) row];
+    if (isMouseDownOnIcons (libraryList, item.preset < 0 ? fileIconZone : starZone)) return;    // listBoxItemClicked handles it
     if (isCurrentSound (item)) return;
-    const auto f = proc.getLibraryFiles()[item.file];
-    const auto label = item.preset >= 0 ? proc.getLibraryPresets()[(size_t) item.preset].label : juce::String();
+    loadSound (proc.getLibraryFiles()[item.file],
+               item.preset >= 0 ? proc.getLibraryPresets()[(size_t) item.preset].label : juce::String());
+}
+
+// True while the user is pressing a star / RND icon: that must not also load the row's sound.
+bool SFTunePlayerEditor::isMouseDownOnIcons (juce::ListBox& list, int iconWidth)
+{
+    if (! juce::ModifierKeys::getCurrentModifiers().isAnyMouseButtonDown()) return false;
+    const auto pos = list.getMouseXYRelative();
+    return list.getLocalBounds().contains (pos) && pos.x < list.getVisibleRowWidth() && list.getVisibleRowWidth() - pos.x < iconWidth;
+}
+
+void SFTunePlayerEditor::loadSound (const juce::File& f, const juce::String& label)
+{
     const int loadedIndex = label.isNotEmpty() && ! proc.isLoading() && f == proc.getSoundFile() ? proc.getPresetNames().indexOf (label) : -1;
     if (loadedIndex >= 0) { proc.selectPreset (loadedIndex); proc.previewSound(); }   // same file: no need to load it again
     else                  proc.loadSoundFileAsync (f, 0, true, label);
@@ -533,10 +568,61 @@ void SFTunePlayerEditor::stepFile (int delta)
     libraryList.scrollToEnsureRowIsOnscreen (row);
 }
 
-// Picks any row currently shown (so search / favorites filters apply), never the one already selected.
-void SFTunePlayerEditor::selectRandomRow (juce::ListBox& list)
+void SFTunePlayerEditor::selectRandomSound()
 {
-    const int total = list.getListBoxModel()->getNumRows();
+    const auto& files = proc.getLibraryFiles();
+    const auto& presets = proc.getLibraryPresets();
+    const auto currentFile = proc.isLoading() ? proc.getLoadingFile() : proc.getSoundFile();
+    const auto currentLabel = currentPresetLabel();
+    const bool favOnly = favOnlyToggle.getToggleState();
+    const bool narrowed = favOnly || searchBox.getText().trim().isNotEmpty();
+
+    // with a search or Favorites only, the listed files (all their presets) and the listed presets take part
+    std::vector<char> fileOn ((size_t) files.size(), narrowed ? 0 : 1), presetOn (presets.size(), 0), allowed ((size_t) files.size(), 1);
+    if (narrowed)
+        for (int row = 0; row < (int) filtered.size(); ++row)
+            if (isValidRow (row))
+            {
+                const auto item = filtered[(size_t) row];
+                if (item.preset >= 0) presetOn[(size_t) item.preset] = 1;
+                else                  fileOn[(size_t) item.file] = 1;
+            }
+    for (int i = 0; i < files.size(); ++i) allowed[(size_t) i] = proc.settings->isExcludedFromRandom (files.getReference (i)) ? 0 : 1;
+
+    struct Sound { int file; juce::String label; };
+    std::vector<Sound> pool;
+    for (size_t i = 0; i < presets.size(); ++i)
+    {
+        const auto& p = presets[i];
+        if (! allowed[(size_t) p.file]) continue;
+        const auto& f = files.getReference (p.file);
+        const bool starred = favOnly && searchBox.getText().trim().isEmpty() && proc.settings->isFavouritePreset (f, p.label);
+        if (! fileOn[(size_t) p.file] && ! presetOn[i] && ! starred) continue;
+        if (f == currentFile && p.label == currentLabel) continue;                     // always something new
+        pool.push_back ({ p.file, p.label });
+    }
+    for (int i = 0; i < files.size(); ++i)                                             // an SFZ is a single sound
+        if (allowed[(size_t) i] && fileOn[(size_t) i] && files.getReference (i).hasFileExtension ("sfz") && files.getReference (i) != currentFile)
+            pool.push_back ({ i, {} });
+
+    if (pool.empty())
+    {
+        if (! files.isEmpty()) showMessage (proc.isIndexingPresets() ? "Still reading the preset names - try again in a moment"
+                                                                     : "Random: nothing else to pick from (check the RND buttons, search and Favorites only)", false);
+        return;
+    }
+    const auto pick = pool[(size_t) juce::Random::getSystemRandom().nextInt ((int) pool.size())];
+    loadSound (files[pick.file], pick.label);
+    syncLibrarySelection();
+    if (libraryList.getSelectedRow() >= 0) libraryList.scrollToEnsureRowIsOnscreen (libraryList.getSelectedRow());
+    libraryList.repaint();
+}
+
+// Picks any preset currently shown in the PRESETS panel, never the one already selected.
+void SFTunePlayerEditor::selectRandomPreset()
+{
+    auto& list = presetList;
+    const int total = (int) filteredPresets.size();
     const int current = list.getSelectedRow();
     const int choices = current >= 0 ? total - 1 : total;
     if (choices <= 0) return;
@@ -549,6 +635,7 @@ void SFTunePlayerEditor::selectRandomRow (juce::ListBox& list)
 void SFTunePlayerEditor::presetSelectionChanged (int row)
 {
     if (syncingSelection || ! juce::isPositiveAndBelow (row, (int) filteredPresets.size())) return;
+    if (isMouseDownOnIcons (presetList, starZone)) return;
     const int preset = filteredPresets[(size_t) row];
     if (preset == proc.getPresetIndex()) return;
     proc.selectPreset (preset);

@@ -1,5 +1,7 @@
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <cstdio>
+#include <functional>
+#include <set>
 #include "../Source/PluginProcessor.h"
 juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter();
 int main (int argc, char** argv)
@@ -146,16 +148,48 @@ int main (int argc, char** argv)
             rnd[1]->onClick(); pump (100); rnd[1]->onClick(); pump (100);
             ok (sp->getPresetIndex() == 1, "Random preset with favorites only: stays inside the favorites");
             setFavOnly (false);
-            changed = true;
-            for (int i = 0; i < 10; ++i)
+            for (int k = 0; k < 40 && sp->isIndexingPresets(); ++k) pump (50);
+            auto rollFiles = [&] (int n, std::function<bool()> valid)
             {
-                const auto was = sp->getSoundFile();
-                rnd[0]->onClick();
-                for (int k = 0; k < 40 && sp->isLoading(); ++k) pump (25);
-                pump (100);
-                changed = changed && sp->getSoundFile() != was && files.contains (sp->getSoundFile());
-            }
-            ok (changed, "Random file: always loads a different file from the list");
+                bool good = true;
+                for (int i = 0; i < n; ++i)
+                {
+                    const auto was = sp->getSoundFile().getFullPathName() + "|" + juce::String (sp->getPresetIndex());
+                    rnd[0]->onClick();
+                    for (int k = 0; k < 40 && sp->isLoading(); ++k) pump (25);
+                    pump (100);
+                    good = good && was != sp->getSoundFile().getFullPathName() + "|" + juce::String (sp->getPresetIndex()) && valid();
+                }
+                return good;
+            };
+            std::set<juce::String> seenFiles; std::set<int> seenPresets;
+            changed = rollFiles (30, [&] { seenFiles.insert (sp->getSoundFile().getFileName()); seenPresets.insert (sp->getPresetIndex()); return files.contains (sp->getSoundFile()); });
+            ok (changed && seenFiles.size() >= 4 && seenPresets.size() == 2, "library Random: new sound every time, from many files and not only their first preset");
+
+            // RND icon: leave out every file but two
+            for (auto& f : files) if (sp->settings->isExcludedFromRandom (f)) sp->settings->toggleExcludedFromRandom (f);
+            auto clickLib = [&] (int row, float x)
+            {
+                const juce::Point<float> pos (x, 10.0f);
+                const juce::MouseEvent e (juce::Desktop::getInstance().getMainMouseSource(), pos, juce::ModifierKeys::leftButtonModifier,
+                                          1.0f, 0.0f, 0.0f, 0.0f, 0.0f, lib, lib, juce::Time::getCurrentTime(), pos, juce::Time::getCurrentTime(), 1, false);
+                lib->getListBoxModel()->listBoxItemClicked (row, e);
+                pump (50);
+            };
+            const float rndX = (float) lib->getVisibleRowWidth() - 47.0f;
+            for (int r = 2; r < files.size(); ++r) clickLib (r, rndX);
+            ok (! sp->settings->isExcludedFromRandom (files[0]) && ! sp->settings->isExcludedFromRandom (files[1]) && sp->settings->isExcludedFromRandom (files[2])
+                && sp->settings->isExcludedFromRandom (files.getLast()) && ! sp->settings->isFavourite (files[2]), "RND icon excludes the file (and does not star it)");
+            ok (rollFiles (15, [&] { return sp->getSoundFile() == files[0] || sp->getSoundFile() == files[1]; }), "Random never picks an excluded file");
+            { auto img = ed->createComponentSnapshot (ed->getLocalBounds(), true, 1.0f); juce::File o (juce::String (argv[2]) + ".rnd.png"); o.deleteFile(); juce::FileOutputStream os (o); juce::PNGImageFormat().writeImageToStream (img, os); }
+            pump (600);
+            { GlobalSettings again; ok (again.isExcludedFromRandom (files[2]) && ! again.isExcludedFromRandom (files[0]), "exclusions survive a reload from disk"); }
+            clickLib (0, rndX); clickLib (1, rndX);
+            const auto stay = sp->getSoundFile();
+            rnd[0]->onClick(); pump (200);
+            ok (sp->getSoundFile() == stay && ! sp->isLoading(), "everything excluded: Random does nothing");
+            for (int r = 0; r < files.size(); ++r) clickLib (r, rndX);
+            ok (! sp->settings->isExcludedFromRandom (files[2]), "RND icon again puts the file back");
 
             // search covers the presets inside every SF2
             juce::TextEditor* search = nullptr;
@@ -193,6 +227,9 @@ int main (int argc, char** argv)
             for (int k = 0; k < 40 && (sp->isScanning() || sp->isIndexingPresets()); ++k) pump (50);
             pump (150);
             ok (hits() == 1 + 2 * sf2s, "rescan: search results come back");
+            type ("bank_c oct"); sp->loadSoundFileAsync (files[0]); settle();
+            rnd[0]->onClick(); settle();
+            ok (sp->getSoundFile().getFileName() == "bank_c.sf2" && sp->getPresetIndex() == 1, "Random with a search stays inside the results");
             type ("");
             ok (hits() == files.size(), "search cleared: files only");
 
