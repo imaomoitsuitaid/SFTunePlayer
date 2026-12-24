@@ -54,9 +54,18 @@ int main (int argc, char** argv)
         auto* voicesP = dynamic_cast<juce::RangedAudioParameter*> (sp->apvts.getParameter ("voices"));
         auto ok = [] (bool c, const char* what) { std::printf ("%s %s\n", c ? "[OK]  " : "[FAIL]", what); };
 
+        // Max Voices tops out at 32; projects saved with the old maximum (64) load as 32
+        {
+            auto old = sp->apvts.copyState();
+            old.getChildWithProperty ("id", "voices").setProperty ("value", 64, nullptr);
+            sp->apvts.replaceState (old); pump (50);
+            ok (juce::roundToInt (voicesP->convertFrom0to1 (1.0f)) == 32 && juce::roundToInt (voicesP->convertFrom0to1 (voicesP->getValue())) == 32,
+                "Max Voices maximum is 32, old value 64 becomes 32");
+        }
+
         // favourites (files)
         for (int i = 0; i < 8; ++i) sp->settings->clearSlot (i);
-        if (sp->settings->isFavourite (files[3])) sp->settings->toggleFavourite (files[3]);
+        for (auto& f : files) if (sp->settings->isFavourite (f)) sp->settings->toggleFavourite (f);   // left over from an earlier run
         sp->settings->toggleFavourite (files[3]);
         sp->settings->toggleFavourite (files[5]);
         ok (sp->settings->isFavourite (files[3]) && sp->settings->isFavourite (files[5]) && ! sp->settings->isFavourite (files[4]), "favourites toggle");
@@ -103,6 +112,35 @@ int main (int argc, char** argv)
             pump (700);     // settings are written after 500 ms
             GlobalSettings reloaded;
             ok (reloaded.isFavouritePreset (sf, names[1]), "favourite preset survives a reload from disk");
+
+            // Random buttons: [0] = files, [1] = presets
+            juce::Array<juce::TextButton*> rnd;
+            juce::ListBox* lib = nullptr;
+            for (auto* c : ed->getChildren())
+            {
+                if (auto* b = dynamic_cast<juce::TextButton*> (c)) if (b->getButtonText() == "Random") rnd.add (b);
+                if (auto* lb = dynamic_cast<juce::ListBox*> (c)) if (lb->getName() == "Library") lib = lb;
+            }
+            ok (rnd.size() == 2 && lib != nullptr, "two Random buttons");
+            bool changed = true;
+            for (int i = 0; i < 10; ++i) { const int was = sp->getPresetIndex(); rnd[1]->onClick(); pump (100); changed = changed && sp->getPresetIndex() != was; }
+            ok (changed && sp->getSoundFile() == sf, "Random preset: always a different preset of the same file");
+            setFavOnly (true);
+            rnd[1]->onClick(); pump (100); rnd[1]->onClick(); pump (100);
+            ok (sp->getPresetIndex() == 1, "Random preset with favorites only: stays inside the favorites");
+            setFavOnly (false);
+            changed = true;
+            for (int i = 0; i < 10; ++i)
+            {
+                const auto was = sp->getSoundFile();
+                rnd[0]->onClick();
+                for (int k = 0; k < 40 && sp->isLoading(); ++k) pump (25);
+                pump (100);
+                changed = changed && sp->getSoundFile() != was && files.contains (sp->getSoundFile());
+            }
+            ok (changed, "Random file: always loads a different file from the list");
+            sp->loadSoundFileAsync (sf);
+            for (int k = 0; k < 40 && sp->isLoading(); ++k) pump (25);
             sp->selectPreset (0); pump (900);
         }
 

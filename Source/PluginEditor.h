@@ -97,6 +97,7 @@ private:
     void librarySelectionChanged (int row);
     void presetSelectionChanged (int row);
     void stepFile (int delta);
+    void selectRandomRow (juce::ListBox& list);
     void setupKnob (Knob& k, const juce::String& paramID, const juce::String& text);
     void chooseFolder();
     void chooseFile (bool soundfont);
@@ -107,6 +108,7 @@ private:
     // library panel
     juce::TextButton folderButton { "Choose Folder..." }, rescanButton { "Rescan" }, openFileButton { "Open File..." };
     juce::TextButton prevButton { "< Prev" }, nextButton { "Next >" };
+    juce::TextButton randomFileButton { "Random" }, randomPresetButton { "Random" };
     juce::ToggleButton favOnlyToggle { "Favorites only" }, presetFavOnlyToggle { "Favorites only" }, previewToggle { "Preview sound on click" };
     juce::OwnedArray<SlotButton> slotButtons;
     juce::Label slotHeader;

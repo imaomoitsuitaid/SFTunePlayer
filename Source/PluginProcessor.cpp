@@ -35,7 +35,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout SFTunePlayerProcessor::creat
                      NormalisableRange<float> (8.0f, 2000.0f, 0.001f, 0.3f), 261.6256f, AudioParameterFloatAttributes().withLabel ("Hz")));
 
     // ---- play mode / portamento ----
-    p.push_back (std::make_unique<AudioParameterInt> (ParameterID { ID::voices, 1 }, "Voices", 1, 64, 32,
+    p.push_back (std::make_unique<AudioParameterInt> (ParameterID { ID::voices, 1 }, "Voices", 1, 32, 32,
                      AudioParameterIntAttributes().withStringFromValueFunction ([] (int v, int) { return v == 1 ? String ("Mono") : String (v); })));
     {
         NormalisableRange<float> r (0.0f, 5.0f, 0.0f); r.setSkewForCentre (0.3f);
@@ -84,7 +84,7 @@ EngineParams SFTunePlayerProcessor::readParams() const
     p.release = apvts.getRawParameterValue (ID::release)->load();
     p.gainDb  = apvts.getRawParameterValue (ID::gain)->load();
     p.bendRangeSemis = apvts.getRawParameterValue (ID::bendRange)->load();
-    p.maxPoly   = juce::jlimit (1, 64, (int) apvts.getRawParameterValue (ID::voices)->load());
+    p.maxPoly   = juce::jlimit (1, 32, (int) apvts.getRawParameterValue (ID::voices)->load());
     p.glideTime = apvts.getRawParameterValue (ID::glideTime)->load();
     if (p.glideTime < 0.0005f) p.glideTime = 0.0f;
     p.glideMode  = apvts.getRawParameterValue (ID::glideMode)->load() > 0.5f ? EngineParams::GlideMode::always : EngineParams::GlideMode::legato;

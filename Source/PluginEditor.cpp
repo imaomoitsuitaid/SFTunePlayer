@@ -143,13 +143,17 @@ SFTunePlayerEditor::SFTunePlayerEditor (SFTunePlayerProcessor& p)
     lf.setColour (juce::PopupMenu::backgroundColourId, Colours::panel);
 
     // ---- library panel ----
-    for (auto* b : { &folderButton, &rescanButton, &openFileButton, &prevButton, &nextButton }) addAndMakeVisible (*b);
+    for (auto* b : { &folderButton, &rescanButton, &openFileButton, &prevButton, &nextButton, &randomFileButton, &randomPresetButton }) addAndMakeVisible (*b);
     folderButton.setColour (juce::TextButton::buttonColourId, Colours::accent.darker (0.45f));
     folderButton.onClick   = [this] { chooseFolder(); };
     rescanButton.onClick   = [this] { proc.rescanBrowseFolder(); };
     openFileButton.onClick = [this] { chooseFile (true); };
     prevButton.onClick     = [this] { stepFile (-1); };
     nextButton.onClick     = [this] { stepFile (+1); };
+    randomFileButton.onClick   = [this] { selectRandomRow (libraryList); };
+    randomPresetButton.onClick = [this] { selectRandomRow (presetList); };
+    randomFileButton.setTooltip ("Pick a random file from the list above");
+    randomPresetButton.setTooltip ("Pick a random preset from the list below");
 
     for (auto* l : { &folderLabel, &countLabel, &presetHeader }) { addAndMakeVisible (*l); l->setColour (juce::Label::textColourId, Colours::dim); }
     folderLabel.setMinimumHorizontalScale (0.5f);
@@ -361,7 +365,7 @@ void SFTunePlayerEditor::rebuildFilter()
     if (proc.isScanning())
         countLabel.setText ("Scanning...", juce::dontSendNotification);
     else if (favOnlyToggle.getToggleState() && filtered.empty())
-        countLabel.setText ("No favorites yet - click a star", juce::dontSendNotification);
+        countLabel.setText ("No favorites yet", juce::dontSendNotification);
     else if (files.isEmpty())
         countLabel.setText (proc.getBrowseFolder().isDirectory() ? "No SF2 / SFZ here" : "", juce::dontSendNotification);
     else
@@ -429,6 +433,19 @@ void SFTunePlayerEditor::stepFile (int delta)
                   : juce::jlimit (0, (int) filtered.size() - 1, row + delta);
     libraryList.selectRow (row);           // triggers loading via selectedRowsChanged
     libraryList.scrollToEnsureRowIsOnscreen (row);
+}
+
+// Picks any row currently shown (so search / favorites filters apply), never the one already selected.
+void SFTunePlayerEditor::selectRandomRow (juce::ListBox& list)
+{
+    const int total = list.getListBoxModel()->getNumRows();
+    const int current = list.getSelectedRow();
+    const int choices = current >= 0 ? total - 1 : total;
+    if (choices <= 0) return;
+    int row = juce::Random::getSystemRandom().nextInt (choices);
+    if (current >= 0 && row >= current) ++row;
+    list.selectRow (row);                  // triggers loading + preview via selectedRowsChanged
+    list.scrollToEnsureRowIsOnscreen (row);
 }
 
 void SFTunePlayerEditor::presetSelectionChanged (int row)
@@ -709,13 +726,17 @@ void SFTunePlayerEditor::resized()
         auto nav = r.removeFromBottom (28);
         r.removeFromBottom (4);
         libraryList.setBounds (r);
-        prevButton.setBounds (nav.removeFromLeft (80));
-        nextButton.setBounds (nav.removeFromRight (80));
+        prevButton.setBounds (nav.removeFromLeft (64));
+        nav.removeFromLeft (4);
+        nextButton.setBounds (nav.removeFromLeft (64));
+        randomFileButton.setBounds (nav.removeFromRight (76));
         countLabel.setBounds (nav);
 
         presetArea.removeFromTop (10);
         auto presetRow = presetArea.removeFromTop (22);
         presetFavOnlyToggle.setBounds (presetRow.removeFromRight (130));
+        presetRow.removeFromRight (4);
+        randomPresetButton.setBounds (presetRow.removeFromRight (72));
         presetHeader.setBounds (presetRow);
         presetArea.removeFromTop (2);
         presetList.setBounds (presetArea);
