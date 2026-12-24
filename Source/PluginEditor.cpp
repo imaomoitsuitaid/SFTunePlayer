@@ -796,6 +796,7 @@ void SFTunePlayerEditor::refreshLayers()
         c->setTooltip ("Layer " + juce::String (i + 1) + ": click to select, M = mute" + (n > 1 ? ", x = remove" : ""));
         c->repaint();
     }
+    repaint (envPanel.getUnion (playPanel));        // the titles depend on the number of layers
     addLayerButton.setVisible (n < layerChips.size());
     if (n < layerChips.size()) addLayerButton.setBounds (layerChips[n]->getBounds());
 }
@@ -942,8 +943,8 @@ void SFTunePlayerEditor::paint (juce::Graphics& g)
 
     drawPanel (g, libPanel, "LIBRARY");
     drawPanel (g, slotPanel, "");
-    drawPanel (g, envPanel, "AMP ENVELOPE");
-    drawPanel (g, playPanel, "PLAY MODE / PORTAMENTO");
+    drawPanel (g, envPanel, proc.getNumLayers() > 1 ? "AMP ENVELOPE  (all layers)" : "AMP ENVELOPE");
+    drawPanel (g, playPanel, proc.getNumLayers() > 1 ? "PLAY MODE / PORTAMENTO  (all layers)" : "PLAY MODE / PORTAMENTO");
     drawPanel (g, outPanel, "OUTPUT / TUNING");
 
     if (libPanel.getHeight() > 0)

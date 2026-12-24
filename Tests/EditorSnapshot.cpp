@@ -321,6 +321,44 @@ int main (int argc, char** argv)
             ok (low[0] > 0.1 && low[1] < 0.001 && low[2] > 0.05, "octave is per layer");
             set ("octave", 0);
 
+            // play mode / portamento is shared: set on layer 2, both layers slide together
+            {
+                auto justAfterSecondKey = [&]
+                {
+                    std::vector<float> x; juce::AudioBuffer<float> b (2, 256);
+                    for (int blk = 0; blk < 120; ++blk)
+                    {
+                        juce::MidiBuffer m;
+                        if (blk == 0)   m.addEvent (juce::MidiMessage::noteOn (1, 57, (juce::uint8) 127), 0);
+                        if (blk == 40)  m.addEvent (juce::MidiMessage::noteOn (1, 69, (juce::uint8) 127), 0);
+                        if (blk == 90)  { m.addEvent (juce::MidiMessage::noteOff (1, 69), 0); m.addEvent (juce::MidiMessage::noteOff (1, 57), 0); }
+                        sp->processBlock (b, m);
+                        if (blk >= 45 && blk < 60) x.insert (x.end(), b.getReadPointer (0), b.getReadPointer (0) + 256);
+                    }
+                    int crossings = 0; for (size_t n = 1; n < x.size(); ++n) if (x[n - 1] < 0 && x[n] >= 0) ++crossings;
+                    return crossings * 48000.0 / (double) x.size();
+                };
+                sp->setActiveLayer (1); pump (50);
+                set ("voices", 1); set ("glideTime", 2.0f); set ("attack", 0.003f);
+                sp->setLayerMuted (1, true);
+                const double layer1 = justAfterSecondKey();
+                sp->setLayerMuted (1, false); sp->setLayerMuted (0, true);
+                const double layer2 = justAfterSecondKey();
+                sp->setLayerMuted (0, false);
+                ok (layer1 > 200 && layer1 < 260 && layer2 > 400 && layer2 < 520, "portamento set on one layer: both layers glide");
+                std::printf ("         just after A3 -> A4: %.0f Hz / %.0f Hz\n", layer1, layer2);
+                sp->setActiveLayer (0); pump (50);
+                ok (juce::roundToInt (get ("voices")) == 1 && std::abs (get ("glideTime") - 2.0f) < 0.01f && std::abs (get ("attack") - 0.003f) < 0.0005f,
+                    "switching layers keeps the portamento and envelope knobs");
+
+                // envelope set while layer 1 is active: layer 2 follows
+                set ("voices", 8); set ("glideTime", 0); set ("sustain", 0.5f); set ("decay", 0.01f);
+                const auto soft = levels ({ 440, 880 });
+                ok (std::abs (soft[0] / two[0] - 0.5) < 0.02 && std::abs (soft[1] / two[1] - 0.5) < 0.02, "sustain changes both layers");
+                set ("sustain", 1); set ("attack", 0.005f);
+                set ("voices", 8); set ("glideTime", 0);
+            }
+
             // presets: single sounds and layered sounds are separate
             sp->saveQuickPreset (2);
             sp->saveQuickPreset (GlobalSettings::firstLayerSlot);

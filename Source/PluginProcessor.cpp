@@ -11,9 +11,9 @@ namespace ID
                               voices = "voices", glideTime = "glideTime", glideMode = "glideMode",
                               glideCurve = "glideCurve", glidePerOctave = "glidePerOctave", octave = "octave";
 
-    // everything a layer has for itself; baseNote / baseFreq belong to the tuning, which all layers share
-    static const juce::StringArray perLayer { useFileEnv, attack, decay, sustain, release, gain, bendRange,
-                                              voices, glideTime, glideMode, glideCurve, glidePerOctave, octave };
+    // Everything a layer has for itself. Shared by all layers: the tuning (baseNote, baseFreq), the envelope and
+    // the play mode / portamento, so that layered sounds behave like one instrument.
+    static const juce::StringArray perLayer { gain, bendRange, octave };
     static const juce::Identifier layersTree ("LAYERS"), layerTree ("LAYER");
 }
 
@@ -153,7 +153,14 @@ void SFTunePlayerProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce
     {
         auto& l = *layers[(size_t) i];
         l.engine.setRespondsToProgramChange (i == audioActive);
-        l.engine.setParams (i == audioActive ? live : l.params);
+        auto params = live;                 // envelope and play mode / portamento are the same for all layers
+        if (i != audioActive)               // ... these are not (see ID::perLayer)
+        {
+            params.gainDb = l.params.gainDb;
+            params.bendRangeSemis = l.params.bendRangeSemis;
+            params.octave = l.params.octave;
+        }
+        l.engine.setParams (params);
         l.engine.render (mixBuffer, midi);          // also when muted, so held keys stay in step
         if (! l.muted.load())
             for (int c = 0; c < numChannels; ++c) buffer.addFrom (c, 0, mixBuffer, c, 0, numSamples);
@@ -464,7 +471,7 @@ void SFTunePlayerProcessor::recallQuickPreset (int slot)
 
     if (slot < GlobalSettings::firstLayerSlot && numLayers > 1)
     {
-        // a single sound goes into the selected layer; the other layers and the shared tuning stay as they are
+        // a single sound goes into the selected layer; the other layers and what they share (tuning, envelope, play mode) stay as they are
         std::map<juce::String, float> v;
         for (const auto& child : state)
             if (ID::perLayer.contains (child.getProperty ("id").toString()))

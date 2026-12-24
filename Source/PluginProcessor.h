@@ -68,7 +68,7 @@ public:
 
     // ---- layers: up to 4 sounds played together ----
     // The library, the PRESETS list, all knobs and the single-sound presets work on the active layer.
-    // Every layer keeps its own knob values; only the tuning is shared.
+    // Every layer has its own gain, bend range and octave; tuning, envelope and play mode / portamento are shared.
     static constexpr int maxLayers = 4;
     int  getNumLayers() const { return numLayers; }
     int  getActiveLayer() const { return activeLayer; }
