@@ -387,6 +387,33 @@ int main (int argc, char** argv)
             ok (sp->getNumLayers() == 2 && sp->getLayerFile (0) == files[0] && sp->getLayerFile (1) == files[1] && sp->getLayerPresetIndex (1) == 1
                 && std::abs (recalled[0] / two[0] - 1.0) < 0.01 && std::abs (recalled[1] / two[1] - 1.0) < 0.01, "layer preset brings back every layer with the same sound");
 
+            // a layer preset the way v1.7.0 saved it: every layer with its own envelope / glide, layer 2 selected
+            {
+                auto xml = juce::parseXML (sp->settings->getSlotXml (8));
+                auto* all = xml->getChildByName ("LAYERS");
+                all->setAttribute ("active", 1);
+                auto* l1 = all->getChildElement (0); auto* l2 = all->getChildElement (1);
+                l1->setAttribute ("sustain", 0.25); l1->setAttribute ("glideTime", 0.4); l1->setAttribute ("voices", 5); l1->setAttribute ("useFileEnv", 0.0);
+                l2->setAttribute ("sustain", 0.9);  l2->setAttribute ("glideTime", 0.0); l2->setAttribute ("voices", 9);
+                for (auto* prm : xml->getChildWithTagNameIterator ("PARAM"))
+                {
+                    if (prm->getStringAttribute ("id") == "sustain")   prm->setAttribute ("value", 0.9);
+                    if (prm->getStringAttribute ("id") == "glideTime") prm->setAttribute ("value", 0.0);
+                    if (prm->getStringAttribute ("id") == "voices")    prm->setAttribute ("value", 9);
+                    if (prm->getStringAttribute ("id") == "gain")      prm->setAttribute ("value", (double) l2->getDoubleAttribute ("gain"));
+                }
+                sp->settings->setSlot (15, "old", xml->toString());
+                auto old = [&] { return std::abs (get ("sustain") - 0.25f) < 0.01f && std::abs (get ("glideTime") - 0.4f) < 0.01f && juce::roundToInt (get ("voices")) == 5; };
+                sp->recallQuickPreset (15); settle();
+                ok (old() && sp->getActiveLayer() == 1 && std::abs (get ("gain") + 6.0f) < 0.1f, "old layer preset: envelope and glide come from layer 1, gain stays per layer");
+                sp->setActiveLayer (0); pump (50);
+                ok (old(), "... also after selecting layer 1");
+                set ("sustain", 0.6f);
+                sp->saveQuickPreset (15); sp->recallQuickPreset (8); settle(); sp->recallQuickPreset (15); settle();
+                ok (std::abs (get ("sustain") - 0.6f) < 0.01f, "saved again: keeps the new shared value");
+                sp->settings->clearSlot (15);
+            }
+
             sp->recallQuickPreset (8); sp->addLayer(); sp->removeLayer (0); settle();     // remove while things are in flight
             ok (sp->getNumLayers() == 2, "add / remove right after a recall");
 

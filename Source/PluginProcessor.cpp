@@ -14,6 +14,9 @@ namespace ID
     // Everything a layer has for itself. Shared by all layers: the tuning (baseNote, baseFreq), the envelope and
     // the play mode / portamento, so that layered sounds behave like one instrument.
     static const juce::StringArray perLayer { gain, bendRange, octave };
+    // v1.7.0 / v1.7.1 stored these for every layer, too
+    static const juce::StringArray onceStoredPerLayer { useFileEnv, attack, decay, sustain, release,
+                                                        voices, glideTime, glideMode, glideCurve, glidePerOctave };
     static const juce::Identifier layersTree ("LAYERS"), layerTree ("LAYER");
 }
 
@@ -532,6 +535,20 @@ void SFTunePlayerProcessor::applyState (const juce::ValueTree& stateIn, bool syn
         juce::ValueTree only (ID::layerTree);
         only.copyPropertiesFrom (state, nullptr);
         saved.appendChild (only, nullptr);
+    }
+
+    // Layered sounds from v1.7.0 / v1.7.1: envelope and portamento come from layer 1, whichever layer was selected.
+    for (auto& id : ID::onceStoredPerLayer)
+    {
+        const auto first = saved.getChild (0);
+        if (! first.hasProperty (id)) continue;
+        auto param = state.getChildWithProperty ("id", id);
+        if (! param.isValid())
+        {
+            param = juce::ValueTree ("PARAM", { { "id", id } });
+            state.appendChild (param, nullptr);
+        }
+        param.setProperty ("value", first.getProperty (id), nullptr);
     }
 
     const int count = juce::jlimit (1, maxLayers, saved.getNumChildren());
