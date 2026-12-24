@@ -123,13 +123,16 @@ void SFTunePlayerEditor::LibraryModel::listBoxItemClicked (int row, const juce::
     const int fromRight = ed.libraryList.getVisibleRowWidth() - e.x;
     if (item.preset < 0 && fromRight >= starZone && fromRight < fileIconZone)
     {
-        ed.proc.settings->toggleExcludedFromRandom (f);
+        ed.proc.changeSettings ([&] { ed.proc.settings->toggleExcludedFromRandom (f); });
         ed.libraryList.repaintRow (row);
     }
     else if (fromRight < starZone)
     {
-        if (item.preset >= 0) ed.proc.settings->toggleFavouritePreset (f, ed.proc.getLibraryPresets()[(size_t) item.preset].label);
-        else                  ed.proc.settings->toggleFavourite (f);
+        ed.proc.changeSettings ([&]
+        {
+            if (item.preset >= 0) ed.proc.settings->toggleFavouritePreset (f, ed.proc.getLibraryPresets()[(size_t) item.preset].label);
+            else                  ed.proc.settings->toggleFavourite (f);
+        });
         ed.libraryList.repaintRow (row);
     }
     else ed.previewIfClickedAgain();
@@ -164,7 +167,7 @@ void SFTunePlayerEditor::PresetModel::listBoxItemClicked (int row, const juce::M
     if (! juce::isPositiveAndBelow (row, (int) ed.filteredPresets.size())) return;
     if (ed.presetList.getVisibleRowWidth() - e.x < starZone)
     {
-        ed.proc.settings->toggleFavouritePreset (ed.proc.getSoundFile(), ed.presetNames[ed.filteredPresets[(size_t) row]]);
+        ed.proc.changeSettings ([&] { ed.proc.settings->toggleFavouritePreset (ed.proc.getSoundFile(), ed.presetNames[ed.filteredPresets[(size_t) row]]); });
         ed.presetList.repaintRow (row);
     }
     else ed.previewIfClickedAgain();
@@ -226,6 +229,7 @@ SFTunePlayerEditor::SFTunePlayerEditor (SFTunePlayerProcessor& p)
             else librarySelectionChanged (libraryList.getSelectedRow());
             return true;
         }
+        if (searchBox.isEmpty() && keyPressed (k)) return true;      // Ctrl+Z edits the search text only if there is some
         if (k == juce::KeyPress::escapeKey) { searchBox.clear(); rebuildFilter(); return true; }
         return false;
     };
@@ -276,17 +280,23 @@ SFTunePlayerEditor::SFTunePlayerEditor (SFTunePlayerProcessor& p)
         addChildComponent (c);
         c->number = i + 1;
         c->onSelect = [this, i] { proc.setActiveLayer (i); };
-        c->onMute   = [this, i] { proc.setLayerMuted (i, ! proc.isLayerMuted (i)); };
-        c->onRemove = [this, i] { proc.removeLayer (i); };
+        c->onMute   = [this, i] { proc.addUndoStep(); proc.setLayerMuted (i, ! proc.isLayerMuted (i)); };
+        c->onRemove = [this, i] { proc.addUndoStep(); proc.removeLayer (i); };
     }
     addAndMakeVisible (addLayerButton);
     addLayerButton.setTooltip ("Play another sound at the same time. The library and the knobs then work on the new layer.");
-    addLayerButton.onClick = [this] { proc.addLayer(); };
+    addLayerButton.onClick = [this] { proc.addUndoStep(); proc.addLayer(); };
+
+    for (auto* b : { &undoButton, &redoButton }) addAndMakeVisible (*b);
+    undoButton.setTooltip ("Ctrl+Z");
+    redoButton.setTooltip ("Ctrl+Y or Ctrl+Shift+Z");
+    undoButton.onClick = [this] { proc.undo(); };
+    redoButton.onClick = [this] { proc.redo(); };
 
     // ---- sound / tuning ----
     for (auto* b : { &loadTuningButton, &resetTuningButton }) addAndMakeVisible (*b);
     loadTuningButton.onClick  = [this] { chooseFile (false); };
-    resetTuningButton.onClick = [this] { proc.resetTuning(); showMessage ("Tuning reset to 12-TET", false); };
+    resetTuningButton.onClick = [this] { proc.addUndoStep(); proc.resetTuning(); showMessage ("Tuning reset to 12-TET", false); };
 
     // ---- octave: one tap per setting ----
     addAndMakeVisible (octaveLabel);
@@ -381,7 +391,7 @@ SFTunePlayerEditor::SFTunePlayerEditor (SFTunePlayerProcessor& p)
     keyboard.setKeyWidth (17.0f);
     proc.keyboardState.addListener (this);
 
-    setWantsKeyboardFocus (false);
+    setWantsKeyboardFocus (true);       // a click anywhere makes Ctrl+Z work
     setResizable (true, true);
     setResizeLimits (980, 740, 1900, 1200);
     setSize (1120, 840);
@@ -569,6 +579,14 @@ bool SFTunePlayerEditor::isMouseDownOnIcons (juce::ListBox& list, int iconWidth)
     return list.getLocalBounds().contains (pos) && pos.x < list.getVisibleRowWidth() && list.getVisibleRowWidth() - pos.x < iconWidth;
 }
 
+bool SFTunePlayerEditor::keyPressed (const juce::KeyPress& k)
+{
+    const auto cmd = juce::ModifierKeys::commandModifier;
+    if (k == juce::KeyPress ('z', cmd, 0)) { proc.undo(); return true; }
+    if (k == juce::KeyPress ('y', cmd, 0) || k == juce::KeyPress ('z', cmd | juce::ModifierKeys::shiftModifier, 0)) { proc.redo(); return true; }
+    return false;
+}
+
 // Clicking the row that is already selected changes nothing, but should still be heard.
 void SFTunePlayerEditor::previewIfClickedAgain()
 {
@@ -579,6 +597,7 @@ void SFTunePlayerEditor::previewIfClickedAgain()
 void SFTunePlayerEditor::loadSound (const juce::File& f, const juce::String& label)
 {
     clickHandled = juce::ModifierKeys::getCurrentModifiers().isAnyMouseButtonDown();
+    proc.addUndoStep();
     const int loadedIndex = label.isNotEmpty() && ! proc.isLoading() && f == proc.getSoundFile() ? proc.getPresetNames().indexOf (label) : -1;
     if (loadedIndex >= 0) { proc.selectPreset (loadedIndex); proc.previewSound(); }   // same file: no need to load it again
     else                  proc.loadSoundFileAsync (f, 0, true, label);
@@ -666,6 +685,7 @@ void SFTunePlayerEditor::presetSelectionChanged (int row)
     const int preset = filteredPresets[(size_t) row];
     if (preset == proc.getPresetIndex()) return;
     clickHandled = juce::ModifierKeys::getCurrentModifiers().isAnyMouseButtonDown();
+    proc.addUndoStep();
     proc.selectPreset (preset);
     proc.previewSound();
 }
@@ -682,6 +702,7 @@ void SFTunePlayerEditor::chooseFile (bool soundfont)
     {
         const auto f = fc.getResult();
         if (f == juce::File()) return;
+        proc.addUndoStep();
         if (soundfont) { proc.loadSoundFileAsync (f); return; }
         juce::String msg;
         const bool ok = proc.loadTuningFile (f, msg);
@@ -708,9 +729,10 @@ void SFTunePlayerEditor::filesDropped (const juce::StringArray& files, int, int)
     {
         const juce::File f (path);
         if (f.isDirectory())                     { proc.setBrowseFolder (f); return; }
-        if (f.hasFileExtension ("sf2;sfz"))      { proc.loadSoundFileAsync (f); return; }
+        if (f.hasFileExtension ("sf2;sfz"))      { proc.addUndoStep(); proc.loadSoundFileAsync (f); return; }
         if (f.hasFileExtension ("scl;kbm;tun"))
         {
+            proc.addUndoStep();
             juce::String msg;
             const bool ok = proc.loadTuningFile (f, msg);
             showMessage (msg, ! ok);
@@ -817,8 +839,8 @@ void SFTunePlayerEditor::refreshSlots()
 
 void SFTunePlayerEditor::slotClicked (int slot)
 {
-    if (proc.settings->slotUsed (slot)) proc.recallQuickPreset (slot);
-    else                                proc.saveQuickPreset (slot);
+    if (proc.settings->slotUsed (slot)) { proc.addUndoStep(); proc.recallQuickPreset (slot); }
+    else                                proc.changeSettings ([&] { proc.saveQuickPreset (slot); });
     activeSlot = slot;
     refreshSlots();
 }
@@ -835,9 +857,9 @@ void SFTunePlayerEditor::slotMenu (int slot)
     m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (slotButtons[slot]),
                      [this, slot] (int r)
     {
-        if (r == 1) { proc.saveQuickPreset (slot); activeSlot = slot; refreshSlots(); }
+        if (r == 1) { proc.changeSettings ([&] { proc.saveQuickPreset (slot); }); activeSlot = slot; refreshSlots(); }
         if (r == 2) renameSlot (slot);
-        if (r == 3) { proc.settings->clearSlot (slot); if (activeSlot == slot) activeSlot = -1; refreshSlots(); }
+        if (r == 3) { proc.changeSettings ([&] { proc.settings->clearSlot (slot); }); if (activeSlot == slot) activeSlot = -1; refreshSlots(); }
     });
 }
 
@@ -849,7 +871,7 @@ void SFTunePlayerEditor::renameSlot (int slot)
     w->addButton ("Cancel", 0, juce::KeyPress (juce::KeyPress::escapeKey));
     w->enterModalState (true, juce::ModalCallbackFunction::create ([this, slot, w] (int r)
     {
-        if (r == 1) proc.settings->renameSlot (slot, w->getTextEditorContents ("name").trim());
+        if (r == 1) proc.changeSettings ([&] { proc.settings->renameSlot (slot, w->getTextEditorContents ("name").trim()); });
         refreshSlots();
     }), true);
 }
@@ -864,6 +886,8 @@ void SFTunePlayerEditor::refreshFromProcessor()
 {
     lastUiCounter = proc.uiChangeCounter.load();
     refreshLayers();
+    undoButton.setEnabled (proc.canUndo());
+    redoButton.setEnabled (proc.canRedo());
 
     // library
     const auto folder = proc.getBrowseFolder();
@@ -971,7 +995,11 @@ void SFTunePlayerEditor::resized()
 
     // title row
     auto titleRow = area.removeFromTop (28);
-    titleRow.removeFromLeft (170);
+    titleRow.removeFromLeft (160);
+    undoButton.setBounds (titleRow.removeFromLeft (56).reduced (0, 2));
+    titleRow.removeFromLeft (4);
+    redoButton.setBounds (titleRow.removeFromLeft (56).reduced (0, 2));
+    titleRow.removeFromLeft (8);
     updateButton.setBounds (titleRow.removeFromRight (110).reduced (0, 2));
     titleRow.removeFromRight (6);
     versionLabel.setBounds (titleRow.removeFromRight (250));

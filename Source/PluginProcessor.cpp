@@ -66,12 +66,14 @@ SFTunePlayerProcessor::SFTunePlayerProcessor()
       apvts (*this, nullptr, "PARAMS", createLayout())
 {
     for (auto& l : layers) l = std::make_unique<Layer>();
+    for (auto* prm : getParameters()) prm->addListener (this);
     startTimerHz (10);
 }
 
 SFTunePlayerProcessor::~SFTunePlayerProcessor()
 {
     alive->store (false);
+    for (auto* prm : getParameters()) prm->removeListener (this);
     stopTimer();
 }
 
@@ -454,6 +456,74 @@ juce::ValueTree SFTunePlayerProcessor::createState (bool withLayers)
     return state;
 }
 
+void SFTunePlayerProcessor::addUndoStep()
+{
+    Step now { createState (true).toXmlString(), {} };
+    const bool same = ! undoStack.empty() && undoStack.back().settings.empty() && undoStack.back().state == now.state;
+    if (! same) pushUndoStep (std::move (now));
+    lastGestureParam = -1;
+    redoStack.clear();
+}
+
+void SFTunePlayerProcessor::changeSettings (const std::function<void()>& change)
+{
+    Step step { createState (true).toXmlString(), {} };
+    const auto before = settings->getUndoValues();
+    change();
+    const auto after = settings->getUndoValues();
+    for (auto& key : before.getAllKeys())
+        if (before[key] != after[key]) step.settings.push_back ({ key, after[key], before[key] });
+    lastGestureParam = -1;
+    if (step.settings.empty()) return;
+    pushUndoStep (std::move (step));
+    redoStack.clear();
+}
+
+void SFTunePlayerProcessor::pushUndoStep (Step step)
+{
+    undoStack.push_back (std::move (step));
+    if (undoStack.size() > 100) undoStack.erase (undoStack.begin());
+    ++uiChangeCounter;
+}
+
+void SFTunePlayerProcessor::parameterGestureChanged (int index, bool starting)
+{
+    if (! juce::MessageManager::existsAndIsCurrentThread()) return;
+    // turning the mouse wheel is a row of tiny gestures: one step for all of them
+    const auto now = juce::Time::getMillisecondCounter();
+    if (starting && ! (index == lastGestureParam && now - lastGestureTime < 700)) addUndoStep();
+    lastGestureParam = index;
+    lastGestureTime = now;
+}
+
+void SFTunePlayerProcessor::stepHistory (std::vector<Step>& from, std::vector<Step>& to, const char* name)
+{
+    lastGestureParam = -1;
+    const auto now = createState (true).toXmlString();
+    if (! isAnyLayerLoading())
+        while (! from.empty() && from.back().settings.empty() && from.back().state == now) from.pop_back();      // steps that changed nothing
+    if (from.empty()) { status = juce::String ("Nothing to ") + juce::String (name).toLowerCase(); statusError = false; ++uiChangeCounter; return; }
+
+    const auto target = from.back();
+    from.pop_back();
+    Step back { now, {} };
+    for (auto& c : target.settings) back.settings.push_back ({ c.key, c.value, c.expected });
+    to.push_back (std::move (back));
+
+    auto sounds = [] (const juce::ValueTree& state)
+    {
+        juce::String s;
+        for (const auto& l : state.getChildWithName (ID::layersTree))
+            s << l.getProperty ("soundFile").toString() << "|" << l.getProperty ("preset").toString() << "|" << l.getProperty ("muted").toString() << "\n";
+        return s;
+    };
+    const auto before = juce::ValueTree::fromXml (now), after = juce::ValueTree::fromXml (target.state);
+    settings->apply (target.settings);
+    if (now != target.state || isAnyLayerLoading()) applyState (after, false, sounds (before) != sounds (after), true);
+    if (! statusError) status = name;
+    ++uiChangeCounter;
+}
+
 void SFTunePlayerProcessor::saveQuickPreset (int slot)
 {
     if (! juce::isPositiveAndBelow (slot, GlobalSettings::totalSlots)) return;
@@ -524,7 +594,7 @@ bool SFTunePlayerProcessor::restoreLayerSound (Layer& l, const juce::ValueTree& 
 }
 
 // Applies a complete saved state: parameters, layers, tuning. Used by DAW state recall and quick presets.
-void SFTunePlayerProcessor::applyState (const juce::ValueTree& stateIn, bool syncLoad, bool preview)
+void SFTunePlayerProcessor::applyState (const juce::ValueTree& stateIn, bool syncLoad, bool preview, bool clearEmptyLayers)
 {
     auto state = stateIn.createCopy();
     auto saved = state.getChildWithName (ID::layersTree);
@@ -564,7 +634,7 @@ void SFTunePlayerProcessor::applyState (const juce::ValueTree& stateIn, bool syn
     {
         auto& l = *layers[(size_t) i];
         const auto t = saved.getChild (i);
-        if (count > 1 && t.getProperty ("soundFile").toString().isEmpty()) clearLayer (l);
+        if ((count > 1 || clearEmptyLayers) && t.getProperty ("soundFile").toString().isEmpty()) clearLayer (l);
         l.muted = (bool) t.getProperty ("muted", false);
         l.values.clear();
         for (auto& id : ID::perLayer) if (t.hasProperty (id)) l.values[id] = (float) t.getProperty (id);

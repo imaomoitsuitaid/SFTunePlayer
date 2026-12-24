@@ -31,7 +31,7 @@ private:
     std::function<void()> pending;
 };
 
-class SFTunePlayerProcessor : public juce::AudioProcessor, private juce::Timer
+class SFTunePlayerProcessor : public juce::AudioProcessor, private juce::Timer, private juce::AudioProcessorParameter::Listener
 {
 public:
     SFTunePlayerProcessor();
@@ -81,6 +81,15 @@ public:
     juce::File getLayerFile (int index) const { return layers[(size_t) index]->soundFile; }
     int getLayerPresetIndex (int index) const { return layers[(size_t) index]->presetIndex.load(); }
     bool isAnyLayerLoading() const;
+
+    // ---- undo / redo ----
+    // Call before anything the user does. Moving a knob is noticed by itself; host automation is not a step.
+    void addUndoStep();
+    void changeSettings (const std::function<void()>& change);     // a step that changes presets, stars... in GlobalSettings
+    bool canUndo() const { return ! undoStack.empty(); }
+    bool canRedo() const { return ! redoStack.empty(); }
+    void undo() { stepHistory (undoStack, redoStack, "Undo"); }
+    void redo() { stepHistory (redoStack, undoStack, "Redo"); }
 
     // ---- quick presets (one-tap slots, shared across projects); see GlobalSettings for the two kinds ----
     void saveQuickPreset (int slot);
@@ -183,7 +192,20 @@ private:
     std::shared_ptr<std::atomic<bool>> alive = std::make_shared<std::atomic<bool>> (true);
     int previewNoteOn = -1, previewCount = 0;
     bool previewPending = false;
-    void applyState (const juce::ValueTree& state, bool syncLoad, bool preview);
+    void applyState (const juce::ValueTree& state, bool syncLoad, bool preview, bool clearEmptyLayers = false);
+
+    struct Step
+    {
+        juce::String state;                             // to go back to
+        std::vector<GlobalSettings::Change> settings;   // to put back
+    };
+    void pushUndoStep (Step);
+    void stepHistory (std::vector<Step>& from, std::vector<Step>& to, const char* name);
+    void parameterValueChanged (int, float) override {}
+    void parameterGestureChanged (int index, bool starting) override;
+    std::vector<Step> undoStack, redoStack;
+    int lastGestureParam = -1;
+    juce::uint32 lastGestureTime = 0;
     juce::String status { "Choose a folder or open an SF2 / SFZ file" };
     bool statusError = false;
 

@@ -465,6 +465,59 @@ int main (int argc, char** argv)
                 sp->recallQuickPreset (8); settle(); sp->addLayer(); sp->setLayerMuted (1, true); pump (200);
             }
 
+            // ---- undo / redo through the keyboard and the real controls ----
+            {
+                const auto ctrl = juce::ModifierKeys::commandModifier;
+                auto undoKey = [&] { ed->keyPressed (juce::KeyPress ('z', ctrl, 0)); settle(); };
+                auto redoKey = [&] { ed->keyPressed (juce::KeyPress ('y', ctrl, 0)); settle(); };
+                auto button = [&] (const juce::String& t) -> juce::Button* { for (auto* c : ed->getChildren()) if (auto* b = dynamic_cast<juce::Button*> (c)) if (b->getButtonText() == t) return b; return nullptr; };
+                auto listNamed = [&] (const char* n) -> juce::ListBox* { for (auto* c : ed->getChildren()) if (auto* lb = dynamic_cast<juce::ListBox*> (c)) if (lb->getName() == n) return lb; return nullptr; };
+                auto turn = [&] (const char* id, float v) { auto* prm = sp->apvts.getParameter (id); prm->beginChangeGesture(); prm->setValueNotifyingHost (prm->convertTo0to1 (v)); prm->endChangeGesture(); pump (800); };
+                sp->recallQuickPreset (0); settle();                        // one layer, sine.sf2
+                set ("gain", 0); set ("octave", 0); pump (100);
+                while (sp->canUndo()) { sp->undo(); }  settle();             // empty the history
+                sp->recallQuickPreset (0); settle(); set ("gain", 0); set ("octave", 0); pump (100);     // the preset has octave +1
+                const auto start = sp->getSoundFile();
+
+                listNamed ("Library")->selectRow (0); settle();              // 1: another file
+                button ("+1")->onClick(); settle();                          // 2: octave
+                turn ("gain", -12);                                          // 3: a knob
+                button ("+ Add layer")->onClick(); settle();                 // 4: a layer
+                listNamed ("Library")->selectRow (2); settle();              // 5: with a sound
+                ok (sp->getNumLayers() == 2 && sp->getSoundFile() == files[2], "undo test: five changes made");
+                set ("release", 0.7f); pump (100);                           // host automation: no step of its own
+                undoKey(); ok (sp->getNumLayers() == 2 && sp->getSoundFile() == juce::File() && sp->getActiveLayer() == 1, "Ctrl+Z: layer 2 is empty again");
+                undoKey(); ok (sp->getNumLayers() == 1 && sp->getSoundFile() == files[0] && std::abs (get ("gain") + 12) < 0.1f, "Ctrl+Z: layer gone");
+                undoKey(); ok (std::abs (get ("gain")) < 0.1f && sp->getOctave() == 1, "Ctrl+Z: gain back");
+                undoKey(); ok (sp->getOctave() == 0 && sp->getSoundFile() == files[0], "Ctrl+Z: octave back");
+                undoKey(); ok (sp->getSoundFile() == start, "Ctrl+Z: first sound back");
+                for (int i = 0; i < 5; ++i) redoKey();
+                ok (sp->getNumLayers() == 2 && sp->getSoundFile() == files[2] && sp->getLayerFile (0) == files[0], "Ctrl+Y five times: everything again");
+
+                const auto kept = sp->settings->getSlotXml (1);
+                button ("Undo")->onClick(); settle();
+                ok (sp->getSoundFile() == juce::File(), "Undo button");
+                sp->changeSettings ([&] { sp->saveQuickPreset (1); });                  // what 'Overwrite' in the menu does
+                ok (sp->settings->getSlotXml (1) != kept && ! sp->canRedo(), "a new change ends redo");
+                undoKey(); ok (sp->settings->getSlotXml (1) == kept, "Ctrl+Z brings back an overwritten preset");
+                sp->changeSettings ([&] { sp->settings->toggleFavourite (files[0]); });
+                const bool starred = sp->settings->isFavourite (files[0]);
+                undoKey(); ok (sp->settings->isFavourite (files[0]) != starred, "Ctrl+Z takes back a star");
+                redoKey(); ok (sp->settings->isFavourite (files[0]) == starred, "Ctrl+Y puts it back"); undoKey();
+                listNamed ("Library")->selectRow (4); settle();
+                sp->settings->setSlot (5, "other track", "<x/>");            // saved by another instance of the plug-in
+                undoKey(); ok (sp->settings->slotUsed (5) && sp->settings->slotUsed (8), "undo leaves presets saved elsewhere alone");
+                sp->settings->clearSlot (5);
+                auto* gainP = sp->apvts.getParameter ("gain");
+                const float g0 = get ("gain");
+                for (int i = 1; i <= 5; ++i) { gainP->beginChangeGesture(); gainP->setValueNotifyingHost (gainP->convertTo0to1 (g0 - (float) i)); gainP->endChangeGesture(); pump (50); }
+                undoKey(); ok (std::abs (get ("gain") - g0) < 0.1f, "mouse wheel on a knob is one step");
+                for (int i = 0; i < 300 && sp->canUndo(); ++i) sp->undo();
+                settle(); undoKey();
+                ok (! sp->canUndo(), "undo with an empty history is harmless");
+                sp->recallQuickPreset (8); settle(); sp->addLayer(); sp->setLayerMuted (1, true); pump (200);
+            }
+
             const juce::Component* chip = nullptr;
             int chips = 0;
             for (auto* c : ed->getChildren()) if (auto* t = dynamic_cast<juce::SettableTooltipClient*> (c)) if (t->getTooltip().startsWith ("Layer ") && c->isVisible()) { ++chips; chip = c; }

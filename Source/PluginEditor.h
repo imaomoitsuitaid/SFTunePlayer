@@ -15,6 +15,7 @@ public:
 
     void paint (juce::Graphics&) override;
     void resized() override;
+    bool keyPressed (const juce::KeyPress&) override;
 
     bool isInterestedInFileDrag (const juce::StringArray& files) override;
     void filesDropped (const juce::StringArray& files, int, int) override;
@@ -130,7 +131,7 @@ private:
     juce::Label slotHeader, layerSlotHeader;
     int activeSlot = -1;
     juce::OwnedArray<LayerChip> layerChips;
-    juce::TextButton addLayerButton { "+ Add layer" };
+    juce::TextButton addLayerButton { "+ Add layer" }, undoButton { "Undo" }, redoButton { "Redo" };
     juce::Label folderLabel, countLabel, presetHeader;
     SearchBox searchBox;
     LibraryModel libraryModel { *this };

@@ -1,6 +1,7 @@
 #pragma once
 #include <juce_data_structures/juce_data_structures.h>
 #include <juce_events/juce_events.h>
+#include <vector>
 
 // ============================================================================
 //  Settings shared by every instance of the plug-in and kept between projects:
@@ -23,12 +24,7 @@ public:
         o.osxLibrarySubFolder = "Application Support";
         o.millisecondsBeforeSaving = 500;
         props.setStorageParameters (o);
-        favourites.addLines (file().getValue ("favourites"));
-        favourites.removeEmptyStrings();
-        favouritePresets.addLines (file().getValue ("favouritePresets"));
-        favouritePresets.removeEmptyStrings();
-        randomExcluded.addLines (file().getValue ("randomExcluded"));
-        randomExcluded.removeEmptyStrings();
+        readLists();
     }
 
     // ---- favourites (full paths) ----
@@ -84,11 +80,40 @@ public:
         sendChangeMessage();
     }
 
+    // ---- undo: everything a click can change here ----
+    juce::StringPairArray getUndoValues() const
+    {
+        juce::StringPairArray v (false);
+        for (auto* key : { "favourites", "favouritePresets", "randomExcluded" }) v.set (key, file().getValue (key));
+        for (int i = 0; i < totalSlots; ++i) { v.set ("slot" + juce::String (i), getSlotXml (i)); v.set ("slotName" + juce::String (i), getSlotName (i)); }
+        return v;
+    }
+    // Other instances of the plug-in write here as well: a value they have changed since is left alone.
+    struct Change { juce::String key, expected, value; };
+    void apply (const std::vector<Change>& changes)
+    {
+        bool changed = false;
+        for (auto& c : changes)
+            if (file().getValue (c.key) == c.expected)
+            {
+                if (c.value.isEmpty()) file().removeValue (c.key); else file().setValue (c.key, c.value);
+                changed = true;
+            }
+        if (changed) { readLists(); sendChangeMessage(); }
+    }
+
     // ---- preview ----
     bool previewEnabled() const { return file().getBoolValue ("preview", true); }
     void setPreviewEnabled (bool b) { file().setValue ("preview", b); sendChangeMessage(); }
 
 private:
+    void readLists()
+    {
+        auto read = [this] (juce::StringArray& list, const char* key) { list.clear(); list.addLines (file().getValue (key)); list.removeEmptyStrings(); };
+        read (favourites, "favourites");
+        read (favouritePresets, "favouritePresets");
+        read (randomExcluded, "randomExcluded");
+    }
     juce::PropertiesFile& file() const { return *const_cast<juce::ApplicationProperties&> (props).getUserSettings(); }
     juce::ApplicationProperties props;
     // one line per favourite; '|' cannot occur in Windows file names
