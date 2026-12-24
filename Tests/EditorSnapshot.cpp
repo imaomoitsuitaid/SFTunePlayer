@@ -264,6 +264,109 @@ int main (int argc, char** argv)
         sp->recallQuickPreset (0);
         for (int i = 0; i < 40 && sp->isLoading(); ++i) pump (50);
         pump (300);
+
+        // ---- layers ----
+        {
+            sp->settings->setPreviewEnabled (false);
+            auto settle = [&] { pump (50); for (int k = 0; k < 60 && sp->isAnyLayerLoading(); ++k) pump (25); pump (150); };
+            auto set = [&] (const char* id, float v) { auto* prm = sp->apvts.getParameter (id); prm->setValueNotifyingHost (prm->convertTo0to1 (v)); };
+            auto get = [&] (const char* id) { return sp->apvts.getRawParameterValue (id)->load(); };
+            // plays key 69 for 0.5 s and returns the level at each asked frequency (Goertzel over the steady part)
+            auto levels = [&] (std::vector<double> freqs)
+            {
+                std::vector<float> x;
+                juce::AudioBuffer<float> b (2, 256);
+                for (int blk = 0; blk < 140; ++blk)
+                {
+                    juce::MidiBuffer m;
+                    if (blk == 0)  m.addEvent (juce::MidiMessage::noteOn (1, 69, (juce::uint8) 127), 0);
+                    if (blk == 94) m.addEvent (juce::MidiMessage::noteOff (1, 69), 0);
+                    sp->processBlock (b, m);
+                    if (blk >= 40 && blk < 90) x.insert (x.end(), b.getReadPointer (0), b.getReadPointer (0) + 256);
+                }
+                std::vector<double> out;
+                for (double f : freqs)
+                {
+                    double re = 0, im = 0;
+                    for (size_t n = 0; n < x.size(); ++n)
+                    {
+                        const double w = 0.5 - 0.5 * std::cos (2 * juce::MathConstants<double>::pi * (double) n / (double) x.size());
+                        re += w * x[n] * std::cos (2 * juce::MathConstants<double>::pi * f * (double) n / 48000.0);
+                        im += w * x[n] * std::sin (2 * juce::MathConstants<double>::pi * f * (double) n / 48000.0);
+                    }
+                    out.push_back (4.0 * std::sqrt (re * re + im * im) / (double) x.size());
+                }
+                return out;
+            };
+            sp->resetTuning();
+            for (int i = 8; i < 16; ++i) sp->settings->clearSlot (i);
+            set ("voices", 8); set ("glideTime", 0); set ("octave", 0); set ("gain", 0); set ("sustain", 1); set ("release", 0.01f);
+            sp->loadSoundFileAsync (files[0]); settle();                 // Sine: 440 Hz
+            const auto one = levels ({ 220, 440, 880 });
+            ok (sp->getNumLayers() == 1 && one[1] > 0.1 && one[2] < 0.001, "one layer sounds as before");
+
+            sp->addLayer(); settle();
+            ok (sp->getNumLayers() == 2 && sp->getActiveLayer() == 1 && sp->getPresetNames().isEmpty(), "new layer is active and empty");
+            ok (std::abs (levels ({ 440 })[0] / one[1] - 1.0) < 0.01, "an empty layer does not change the sound");
+            sp->loadSoundFileAsync (files[1], 0, false, "000:001  Sine+Oct"); settle();     // 880 Hz
+            set ("gain", -6.0206f); set ("attack", 0.002f);
+            const auto two = levels ({ 440, 880 });
+            ok (std::abs (two[0] / one[1] - 1.0) < 0.01 && std::abs (two[1] / one[1] - 0.5) < 0.02, "both layers sound; the gain knob only changes the active one");
+            sp->setActiveLayer (0); pump (100);
+            ok (get ("gain") == 0.0f && sp->getSoundFile() == files[0] && sp->getPresetIndex() == 0, "selecting layer 1 brings back its knobs and sound");
+            const auto again = levels ({ 440, 880 });
+            ok (std::abs (again[0] / two[0] - 1.0) < 0.01 && std::abs (again[1] / two[1] - 1.0) < 0.01, "switching the active layer does not change the sound");
+            set ("octave", -1);
+            const auto low = levels ({ 220, 440, 880 });
+            ok (low[0] > 0.1 && low[1] < 0.001 && low[2] > 0.05, "octave is per layer");
+            set ("octave", 0);
+
+            // presets: single sounds and layered sounds are separate
+            sp->saveQuickPreset (2);
+            sp->saveQuickPreset (GlobalSettings::firstLayerSlot);
+            ok (sp->settings->slotUsed (2) && sp->settings->slotUsed (8) && ! sp->settings->slotUsed (9) && ! sp->settings->getSlotXml (2).contains ("LAYERS"), "single and layer presets are stored separately");
+            std::printf ("         names: '%s' / '%s'\n", sp->settings->getSlotName (2).toRawUTF8(), sp->settings->getSlotName (8).toRawUTF8());
+            juce::MemoryBlock project; sp->getStateInformation (project);
+
+            sp->setLayerMuted (1, true);
+            ok (levels ({ 880 })[0] < 0.001, "muted layer is silent");
+            sp->setLayerMuted (1, false);
+
+            sp->setActiveLayer (1); pump (50);
+            sp->recallQuickPreset (2); settle();
+            ok (sp->getNumLayers() == 2 && sp->getActiveLayer() == 1 && sp->getSoundFile() == files[0] && get ("gain") == 0.0f && sp->getLayerFile (0) == files[0],
+                "single preset replaces only the selected layer");
+            ok (std::abs (levels ({ 440 })[0] / one[1] - 2.0) < 0.02, "same file in two layers: both sound");
+
+            sp->removeLayer (0); settle();
+            ok (sp->getNumLayers() == 1 && sp->getActiveLayer() == 0 && std::abs (levels ({ 440 })[0] / one[1] - 1.0) < 0.01, "removing a layer leaves the other one");
+            sp->removeLayer (0);
+            ok (sp->getNumLayers() == 1, "last layer cannot be removed");
+
+            set ("gain", -20); sp->loadSoundFileAsync (files[3]); settle();
+            sp->recallQuickPreset (8); settle();
+            const auto recalled = levels ({ 440, 880 });
+            ok (sp->getNumLayers() == 2 && sp->getLayerFile (0) == files[0] && sp->getLayerFile (1) == files[1] && sp->getLayerPresetIndex (1) == 1
+                && std::abs (recalled[0] / two[0] - 1.0) < 0.01 && std::abs (recalled[1] / two[1] - 1.0) < 0.01, "layer preset brings back every layer with the same sound");
+
+            sp->recallQuickPreset (8); sp->addLayer(); sp->removeLayer (0); settle();     // remove while things are in flight
+            ok (sp->getNumLayers() == 2, "add / remove right after a recall");
+
+            sp->addLayer(); sp->addLayer(); sp->addLayer(); sp->addLayer();
+            ok (sp->getNumLayers() == 4, "at most 4 layers");
+            sp->setStateInformation (project.getData(), (int) project.getSize()); settle();
+            const auto reopened = levels ({ 440, 880 });
+            ok (sp->getNumLayers() == 2 && std::abs (reopened[0] / two[0] - 1.0) < 0.01 && std::abs (reopened[1] / two[1] - 1.0) < 0.01, "project state restores the layers");
+
+            load ("state", juce::File (argv[1])); settle();               // saved by a version without layers
+            ok (sp->getNumLayers() == 1 && sp->getSoundFile().getFileName() == "sine.sf2", "project saved before layers existed opens as one sound");
+
+            sp->recallQuickPreset (8); settle(); sp->addLayer(); sp->setLayerMuted (1, true); pump (200);
+            const juce::Component* chip = nullptr;
+            int chips = 0;
+            for (auto* c : ed->getChildren()) if (auto* t = dynamic_cast<juce::SettableTooltipClient*> (c)) if (t->getTooltip().startsWith ("Layer ") && c->isVisible()) { ++chips; chip = c; }
+            ok (chips == 3 && chip->getWidth() > 80, "editor shows one chip per layer");
+        }
     }
     auto img = ed->createComponentSnapshot (ed->getLocalBounds(), true, 1.0f);
     juce::File out (argv[2]); out.deleteFile();

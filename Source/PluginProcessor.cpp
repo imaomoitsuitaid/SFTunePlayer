@@ -1,5 +1,7 @@
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
+#include <algorithm>
+#include <cmath>
 
 namespace ID
 {
@@ -8,6 +10,11 @@ namespace ID
                               baseNote = "baseNote", baseFreq = "baseFreq",
                               voices = "voices", glideTime = "glideTime", glideMode = "glideMode",
                               glideCurve = "glideCurve", glidePerOctave = "glidePerOctave", octave = "octave";
+
+    // everything a layer has for itself; baseNote / baseFreq belong to the tuning, which all layers share
+    static const juce::StringArray perLayer { useFileEnv, attack, decay, sustain, release, gain, bendRange,
+                                              voices, glideTime, glideMode, glideCurve, glidePerOctave, octave };
+    static const juce::Identifier layersTree ("LAYERS"), layerTree ("LAYER");
 }
 
 juce::AudioProcessorValueTreeState::ParameterLayout SFTunePlayerProcessor::createLayout()
@@ -55,6 +62,7 @@ SFTunePlayerProcessor::SFTunePlayerProcessor()
     : AudioProcessor (BusesProperties().withOutput ("Output", juce::AudioChannelSet::stereo(), true)),
       apvts (*this, nullptr, "PARAMS", createLayout())
 {
+    for (auto& l : layers) l = std::make_unique<Layer>();
     startTimerHz (10);
 }
 
@@ -70,31 +78,50 @@ bool SFTunePlayerProcessor::isBusesLayoutSupported (const BusesLayout& layouts) 
     return out == juce::AudioChannelSet::stereo() || out == juce::AudioChannelSet::mono();
 }
 
-void SFTunePlayerProcessor::prepareToPlay (double sampleRate, int)
+void SFTunePlayerProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
 {
     const juce::ScopedLock sl (engineLock);
-    engine.prepare (sampleRate);
+    for (auto& l : layers) l->engine.prepare (sampleRate);
+    mixBuffer.setSize (2, juce::jmax (samplesPerBlock, 4096));
+}
+
+// 'value' returns a parameter's value by ID: the live parameters or the ones stored in a layer
+template <typename Getter>
+static EngineParams toEngineParams (Getter&& value)
+{
+    EngineParams p;
+    p.useFileEnvelope = value (ID::useFileEnv) > 0.5f;
+    p.attack  = value (ID::attack);
+    p.decay   = value (ID::decay);
+    p.sustain = value (ID::sustain);
+    p.release = value (ID::release);
+    p.gainDb  = value (ID::gain);
+    p.bendRangeSemis = value (ID::bendRange);
+    p.octave    = juce::roundToInt (value (ID::octave));
+    p.maxPoly   = juce::jlimit (1, 32, (int) value (ID::voices));
+    p.glideTime = value (ID::glideTime);
+    if (p.glideTime < 0.0005f) p.glideTime = 0.0f;
+    p.glideMode  = value (ID::glideMode) > 0.5f ? EngineParams::GlideMode::always : EngineParams::GlideMode::legato;
+    const int curve = (int) value (ID::glideCurve);
+    p.glideCurve = curve == 1 ? EngineParams::GlideCurve::linear : curve == 2 ? EngineParams::GlideCurve::exponential : EngineParams::GlideCurve::smooth;
+    p.glideTimePerOctave = value (ID::glidePerOctave) > 0.5f;
+    return p;
 }
 
 EngineParams SFTunePlayerProcessor::readParams() const
 {
-    EngineParams p;
-    p.useFileEnvelope = apvts.getRawParameterValue (ID::useFileEnv)->load() > 0.5f;
-    p.attack  = apvts.getRawParameterValue (ID::attack)->load();
-    p.decay   = apvts.getRawParameterValue (ID::decay)->load();
-    p.sustain = apvts.getRawParameterValue (ID::sustain)->load();
-    p.release = apvts.getRawParameterValue (ID::release)->load();
-    p.gainDb  = apvts.getRawParameterValue (ID::gain)->load();
-    p.bendRangeSemis = apvts.getRawParameterValue (ID::bendRange)->load();
-    p.octave    = getOctave();
-    p.maxPoly   = juce::jlimit (1, 32, (int) apvts.getRawParameterValue (ID::voices)->load());
-    p.glideTime = apvts.getRawParameterValue (ID::glideTime)->load();
-    if (p.glideTime < 0.0005f) p.glideTime = 0.0f;
-    p.glideMode  = apvts.getRawParameterValue (ID::glideMode)->load() > 0.5f ? EngineParams::GlideMode::always : EngineParams::GlideMode::legato;
-    const int curve = (int) apvts.getRawParameterValue (ID::glideCurve)->load();
-    p.glideCurve = curve == 1 ? EngineParams::GlideCurve::linear : curve == 2 ? EngineParams::GlideCurve::exponential : EngineParams::GlideCurve::smooth;
-    p.glideTimePerOctave = apvts.getRawParameterValue (ID::glidePerOctave)->load() > 0.5f;
-    return p;
+    return toEngineParams ([this] (const juce::String& id) { return apvts.getRawParameterValue (id)->load(); });
+}
+
+EngineParams SFTunePlayerProcessor::makeParams (const std::map<juce::String, float>& v) const
+{
+    return toEngineParams ([this, &v] (const juce::String& id)
+    {
+        const auto it = v.find (id);
+        if (it != v.end()) return it->second;
+        auto* prm = apvts.getParameter (id);
+        return prm->convertFrom0to1 (prm->getDefaultValue());
+    });
 }
 
 void SFTunePlayerProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi)
@@ -105,92 +132,238 @@ void SFTunePlayerProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce
     const juce::ScopedTryLock tl (engineLock);
     if (! tl.isLocked()) { buffer.clear(); return; }   // a file is being swapped in
 
-    engine.setParams (readParams());
-    engine.render (buffer, midi);
-    if (engine.consumePresetChangedFlag())
+    const int numSamples = buffer.getNumSamples(), numChannels = juce::jmin (2, buffer.getNumChannels());
+    buffer.clear();
+    mixBuffer.setSize (numChannels, numSamples, false, false, true);
+    const auto live = readParams();
+    for (int i = 0; i < numLayers; ++i)
     {
-        presetIndex = engine.getPresetIndex();
-        ++uiChangeCounter;
+        auto& l = *layers[(size_t) i];
+        l.engine.setRespondsToProgramChange (i == audioActive);
+        l.engine.setParams (i == audioActive ? live : l.params);
+        l.engine.render (mixBuffer, midi);          // also when muted, so held keys stay in step
+        if (! l.muted.load())
+            for (int c = 0; c < numChannels; ++c) buffer.addFrom (c, 0, mixBuffer, c, 0, numSamples);
+        if (l.engine.consumePresetChangedFlag())
+        {
+            l.presetIndex = l.engine.getPresetIndex();
+            ++uiChangeCounter;
+        }
     }
     midi.clear();
 }
 
 // ---------------------------------------------------------------------------
-void SFTunePlayerProcessor::installBank (std::shared_ptr<SoundBank> newBank, const juce::File& f, int preset, const juce::String& warnings)
+std::map<juce::String, float> SFTunePlayerProcessor::liveValues() const
+{
+    std::map<juce::String, float> v;
+    for (auto& id : ID::perLayer) v[id] = apvts.getRawParameterValue (id)->load();
+    return v;
+}
+
+void SFTunePlayerProcessor::setLiveValues (const std::map<juce::String, float>& v)
+{
+    for (auto& id : ID::perLayer)
+    {
+        auto* prm = apvts.getParameter (id);
+        const auto it = v.find (id);
+        const float normalised = it != v.end() ? prm->convertTo0to1 (it->second) : prm->getDefaultValue();
+        if (std::abs (normalised - prm->getValue()) > 1.0e-7f) prm->setValueNotifyingHost (normalised);
+    }
+}
+
+void SFTunePlayerProcessor::setActiveLayer (int index)
+{
+    if (index == activeLayer || ! juce::isPositiveAndBelow (index, numLayers)) return;
+    auto& old = cur();
+    old.values = liveValues();
+    {
+        const juce::ScopedLock sl (engineLock);
+        old.params = makeParams (old.values);
+        audioActive = -1;                   // every layer uses its stored values while the knobs move over
+    }
+    activeLayer = index;
+    setLiveValues (cur().values);
+    setAudioActive (index);
+    status = "Layer " + juce::String (index + 1) + ": " + (cur().bank != nullptr ? describeCurrentSound() : juce::String ("pick a sound from the library"));
+    statusError = false;
+    ++uiChangeCounter;
+}
+
+void SFTunePlayerProcessor::addLayer()
+{
+    if (numLayers >= maxLayers) return;
+    auto& l = *layers[(size_t) numLayers];
+    clearLayer (l);
+    l.values = liveValues();
+    {
+        const juce::ScopedLock sl (engineLock);
+        l.params = makeParams (l.values);
+        ++numLayers;
+    }
+    setActiveLayer (numLayers - 1);
+}
+
+void SFTunePlayerProcessor::removeLayer (int index)
+{
+    if (numLayers <= 1 || ! juce::isPositiveAndBelow (index, numLayers)) return;
+    if (index == activeLayer) setActiveLayer (index > 0 ? index - 1 : 1);
+    auto& removed = *layers[(size_t) index];
+    {
+        const juce::ScopedLock sl (engineLock);
+        std::rotate (layers.begin() + index, layers.begin() + index + 1, layers.begin() + numLayers);
+        --numLayers;
+        if (activeLayer > index) --activeLayer;
+        audioActive = activeLayer;
+    }
+    clearLayer (removed);
+    status = "Layer removed";
+    statusError = false;
+    ++uiChangeCounter;
+}
+
+void SFTunePlayerProcessor::clearLayer (Layer& l)
+{
+    ++l.loadRequestId;                      // drops a load that is still running
+    l.loading = false;
+    l.loadingFile = juce::File();
+    l.loadingPresetLabel = {};
+    {
+        const juce::ScopedLock sl (engineLock);
+        l.engine.setBank (nullptr, 0);
+    }
+    l.bank = nullptr;
+    l.soundFile = juce::File();
+    l.presetIndex = 0;
+    l.muted = false;
+    l.values.clear();
+}
+
+bool SFTunePlayerProcessor::isAnyLayerLoading() const
+{
+    for (int i = 0; i < numLayers; ++i) if (layers[(size_t) i]->loading) return true;
+    return false;
+}
+
+// Layers using the same file share one copy of its samples.
+std::shared_ptr<SoundBank> SFTunePlayerProcessor::findLoadedBank (const juce::File& f, const Layer& except) const
+{
+    for (int i = 0; i < numLayers; ++i)
+    {
+        auto& l = *layers[(size_t) i];
+        if (&l != &except && l.bank != nullptr && l.soundFile == f) return l.bank;
+    }
+    return nullptr;
+}
+
+void SFTunePlayerProcessor::installBank (Layer& l, std::shared_ptr<SoundBank> newBank, const juce::File& f, int preset, const juce::String& warnings)
 {
     {
         const juce::ScopedLock sl (engineLock);
-        engine.setBank (newBank, preset);
-        bank = newBank;
-        soundFile = f;
-        presetIndex = engine.getPresetIndex();
+        l.engine.setBank (newBank, preset);
+        l.bank = newBank;
+        l.soundFile = f;
+        l.presetIndex = l.engine.getPresetIndex();
     }
-    int regions = 0;
-    for (auto& p : newBank->presets) regions += (int) p.regions.size();
-    status = f.getFileName() + "  -  " + juce::String ((int) newBank->presets.size()) + " preset(s), "
-           + juce::String (regions) + " region(s)" + (warnings.isNotEmpty() ? "  /  " + warnings : juce::String());
-    statusError = false;
+    if (&l == &cur())
+    {
+        int regions = 0;
+        for (auto& p : newBank->presets) regions += (int) p.regions.size();
+        status = f.getFileName() + "  -  " + juce::String ((int) newBank->presets.size()) + " preset(s), "
+               + juce::String (regions) + " region(s)" + (warnings.isNotEmpty() ? "  /  " + warnings : juce::String());
+        statusError = false;
+    }
     ++uiChangeCounter;
     updateHostDisplay (ChangeDetails().withProgramChanged (true));
 }
 
 bool SFTunePlayerProcessor::loadSoundFile (const juce::File& f, juce::String& message)
 {
-    juce::String err;
-    auto newBank = SoundBankLoader::load (f, err);
-    if (newBank == nullptr) { message = status = "Load failed: " + f.getFileName() + " - " + err; statusError = true; ++uiChangeCounter; return false; }
-    installBank (newBank, f, 0, err);
+    auto& l = cur();
+    restoreLayerSound (l, juce::ValueTree ("LAYER", { { "soundFile", f.getFullPathName() }, { "preset", 0 } }), true, false);
     message = status;
-    return true;
+    return l.soundFile == f && ! statusError;
+}
+
+// A preset found by the library search is identified by its label, not by its position. -1 if it isn't there.
+static int findPreset (const SoundBank& bank, const juce::String& label)
+{
+    for (int i = 0; i < (int) bank.presets.size(); ++i)
+    {
+        auto& p = bank.presets[(size_t) i];
+        if (SoundBankLoader::presetLabel (p.bank, p.program, p.name) == label) return i;
+    }
+    return -1;
 }
 
 void SFTunePlayerProcessor::loadSoundFileAsync (const juce::File& f, int preset, bool preview, const juce::String& presetLabel)
 {
-    const int id = ++loadRequestId;
-    loadingFile = f;
-    loadingPresetLabel = presetLabel;
-    loading = true;
-    status = "Loading " + f.getFileName() + " ...";
-    statusError = false;
+    loadIntoLayer (cur(), f, preset, preview, presetLabel);
+}
+
+void SFTunePlayerProcessor::loadIntoLayer (Layer& l, const juce::File& f, int preset, bool preview, const juce::String& presetLabel)
+{
+    const int id = ++l.loadRequestId;
+
+    auto install = [this, &l, f, preset, preview, presetLabel] (std::shared_ptr<SoundBank> b, juce::String warnings)
+    {
+        int index = preset;
+        if (presetLabel.isNotEmpty())
+        {
+            index = findPreset (*b, presetLabel);
+            if (index < 0) { index = 0; warnings = "Preset \"" + presetLabel + "\" has no playable sound"; }
+        }
+        l.loading = false;
+        installBank (l, b, f, index, warnings);
+        if (preview) previewPending = true;
+        previewWhenLoaded();
+    };
+
+    if (auto shared = findLoadedBank (f, l)) { install (shared, {}); return; }
+
+    l.loadingFile = f;
+    l.loadingPresetLabel = presetLabel;
+    l.loading = true;
+    if (&l == &cur()) { status = "Loading " + f.getFileName() + " ..."; statusError = false; }
     ++uiChangeCounter;
 
-    loader.post ([this, f, preset, id, preview, presetLabel, alive = alive]
+    l.loader.post ([this, &l, f, id, install, alive = alive]
     {
-        if (id != loadRequestId.load()) return;              // a newer request already exists
+        if (id != l.loadRequestId.load()) return;              // a newer request already exists
         juce::String err;
         auto newBank = SoundBankLoader::load (f, err);
-        // a preset found by the library search is identified by its label, not by its position
-        int index = preset;
-        if (newBank != nullptr && presetLabel.isNotEmpty())
+        juce::MessageManager::callAsync ([this, &l, f, id, install, alive, newBank, err]
         {
-            index = -1;
-            for (int i = 0; i < (int) newBank->presets.size() && index < 0; ++i)
-            {
-                auto& p = newBank->presets[(size_t) i];
-                if (SoundBankLoader::presetLabel (p.bank, p.program, p.name) == presetLabel) index = i;
-            }
-            if (index < 0) { index = 0; err = "Preset \"" + presetLabel + "\" has no playable sound"; }
-        }
-        juce::MessageManager::callAsync ([this, f, preset = index, id, preview, alive, newBank, err]
-        {
-            if (! alive->load() || id != loadRequestId.load()) return;   // superseded or plugin closed
-            loading = false;
+            if (! alive->load() || id != l.loadRequestId.load()) return;   // superseded, layer removed or plugin closed
             if (newBank == nullptr)
             {
+                l.loading = false;
                 status = "Load failed: " + f.getFileName() + " - " + err;
                 statusError = true;
                 ++uiChangeCounter;
+                previewWhenLoaded();
                 return;
             }
-            installBank (newBank, f, preset, err);
-            if (preview) previewSound();
+            auto shared = findLoadedBank (f, l);
+            install (shared != nullptr ? shared : newBank, err);
         });
     });
 }
 
+// Recalling a layer preset loads several files: play the preview once, when all of them are there.
+void SFTunePlayerProcessor::previewWhenLoaded()
+{
+    if (! previewPending || isAnyLayerLoading()) return;
+    previewPending = false;
+    previewSound();
+}
+
 void SFTunePlayerProcessor::previewSound()
 {
-    if (! settings->previewEnabled() || bank == nullptr) return;
+    if (! settings->previewEnabled()) return;
+    bool anySound = false;
+    for (int i = 0; i < numLayers; ++i) anySound = anySound || layers[(size_t) i]->bank != nullptr;
+    if (! anySound) return;
     int note = 60;
     for (int d = 0; d < 24 && ! tuning.isMapped (note); ++d)   // C4 may be unmapped in a .kbm
         note = (d % 2 == 0) ? 60 + d / 2 + 1 : 60 - d / 2 - 1;
@@ -207,23 +380,65 @@ void SFTunePlayerProcessor::previewSound()
 
 juce::String SFTunePlayerProcessor::describeCurrentSound() const
 {
-    juce::String name = soundFile.getFileNameWithoutExtension();
-    if (bank != nullptr && bank->presets.size() > 1 && juce::isPositiveAndBelow (presetIndex.load(), (int) bank->presets.size()))
-        name << " / " << bank->presets[(size_t) presetIndex.load()].name;
+    auto& l = cur();
+    juce::String name = l.soundFile.getFileNameWithoutExtension();
+    if (l.bank != nullptr && l.bank->presets.size() > 1 && juce::isPositiveAndBelow (l.presetIndex.load(), (int) l.bank->presets.size()))
+        name << " / " << l.bank->presets[(size_t) l.presetIndex.load()].name;
     return name.isEmpty() ? juce::String ("Untitled") : name;
+}
+
+juce::String SFTunePlayerProcessor::describeLayer (int index) const
+{
+    auto& l = *layers[(size_t) index];
+    if (l.loading) return l.loadingFile.getFileNameWithoutExtension() + " ...";
+    if (l.bank != nullptr && l.bank->presets.size() > 1 && juce::isPositiveAndBelow (l.presetIndex.load(), (int) l.bank->presets.size()))
+        return l.bank->presets[(size_t) l.presetIndex.load()].name;
+    return l.soundFile.getFileNameWithoutExtension();
+}
+
+juce::String SFTunePlayerProcessor::describeAllLayers() const
+{
+    juce::StringArray names;
+    for (int i = 0; i < numLayers; ++i) names.add (describeLayer (i));
+    names.removeEmptyStrings();
+    return names.isEmpty() ? juce::String ("Untitled") : names.joinIntoString (" + ");
+}
+
+// The top level always describes the active layer the way older versions saved a sound; LAYERS holds all of them.
+juce::ValueTree SFTunePlayerProcessor::createState (bool withLayers)
+{
+    auto state = apvts.copyState();
+    state.removeChild (state.getChildWithName (ID::layersTree), nullptr);
+    state.setProperty ("soundFile", cur().soundFile.getFullPathName(), nullptr);
+    state.setProperty ("preset", cur().presetIndex.load(), nullptr);
+    state.setProperty ("tuningFile", tuningKind == TuningKind::equal ? juce::String() : tuningFile.getFullPathName(), nullptr);
+    state.setProperty ("kbmFile", tuningKind == TuningKind::scala ? kbmFile.getFullPathName() : juce::String(), nullptr);
+    if (! withLayers) return state;
+
+    juce::ValueTree all (ID::layersTree);
+    all.setProperty ("active", activeLayer, nullptr);
+    for (int i = 0; i < numLayers; ++i)
+    {
+        auto& l = *layers[(size_t) i];
+        juce::ValueTree t (ID::layerTree);
+        t.setProperty ("soundFile", l.soundFile.getFullPathName(), nullptr);
+        t.setProperty ("preset", l.presetIndex.load(), nullptr);
+        t.setProperty ("muted", l.muted.load(), nullptr);
+        for (auto& [id, v] : i == activeLayer ? liveValues() : l.values) t.setProperty (id, v, nullptr);
+        all.appendChild (t, nullptr);
+    }
+    state.appendChild (all, nullptr);
+    return state;
 }
 
 void SFTunePlayerProcessor::saveQuickPreset (int slot)
 {
-    if (! juce::isPositiveAndBelow (slot, GlobalSettings::numSlots)) return;
-    auto state = apvts.copyState();
-    state.setProperty ("soundFile", soundFile.getFullPathName(), nullptr);
-    state.setProperty ("preset", presetIndex.load(), nullptr);
-    state.setProperty ("tuningFile", tuningKind == TuningKind::equal ? juce::String() : tuningFile.getFullPathName(), nullptr);
-    state.setProperty ("kbmFile", tuningKind == TuningKind::scala ? kbmFile.getFullPathName() : juce::String(), nullptr);
-    if (auto xml = state.createXml())
-        settings->setSlot (slot, describeCurrentSound(), xml->toString (juce::XmlElement::TextFormat().singleLine()));
-    status = "Saved to quick preset " + juce::String (slot + 1) + ": " + describeCurrentSound();
+    if (! juce::isPositiveAndBelow (slot, GlobalSettings::totalSlots)) return;
+    const bool layered = slot >= GlobalSettings::firstLayerSlot;
+    const auto name = layered ? describeAllLayers() : describeCurrentSound();
+    if (auto xml = createState (layered).createXml())
+        settings->setSlot (slot, name, xml->toString (juce::XmlElement::TextFormat().singleLine()));
+    status = (layered ? "Saved to layer preset " : "Saved to single preset ") + juce::String (slot % GlobalSettings::numSlots + 1) + ": " + name;
     statusError = false;
     ++uiChangeCounter;
 }
@@ -232,31 +447,99 @@ void SFTunePlayerProcessor::recallQuickPreset (int slot)
 {
     auto xml = juce::parseXML (settings->getSlotXml (slot));
     if (xml == nullptr) return;
-    applyState (juce::ValueTree::fromXml (*xml), false, true);
+    auto state = juce::ValueTree::fromXml (*xml);
+
+    if (slot < GlobalSettings::firstLayerSlot && numLayers > 1)
+    {
+        // a single sound goes into the selected layer; the other layers and the shared tuning stay as they are
+        std::map<juce::String, float> v;
+        for (const auto& child : state)
+            if (ID::perLayer.contains (child.getProperty ("id").toString()))
+                v[child.getProperty ("id").toString()] = (float) child.getProperty ("value");
+        setLiveValues (v);
+        restoreLayerSound (cur(), state, false, true);
+        ++uiChangeCounter;
+        return;
+    }
+    applyState (state, false, true);
 }
 
-// Applies a saved state: parameters, sound file + preset, tuning. Used by DAW state recall and quick presets.
+// Loads the "soundFile" / "preset" saved in 'source' into a layer.
+void SFTunePlayerProcessor::restoreLayerSound (Layer& l, const juce::ValueTree& source, bool syncLoad, bool preview)
+{
+    const auto path = source.getProperty ("soundFile").toString();
+    const int preset = (int) source.getProperty ("preset", 0);
+    if (path.isEmpty()) return;
+    const juce::File sf (path);
+    if (! sf.existsAsFile())
+    {
+        status = "File not found: " + path;
+        statusError = true;
+        ++uiChangeCounter;
+        return;
+    }
+    if (sf == l.soundFile && l.bank != nullptr)
+    {
+        ++l.loadRequestId;                  // a different file may still be loading
+        l.loading = false;
+        selectLayerPreset (l, preset);
+        if (preview) previewPending = true;
+        previewWhenLoaded();
+    }
+    else if (syncLoad)
+    {
+        ++l.loadRequestId;
+        l.loading = false;
+        juce::String err;
+        auto b = findLoadedBank (sf, l);
+        if (b == nullptr) b = SoundBankLoader::load (sf, err);
+        if (b != nullptr) installBank (l, b, sf, preset, err);
+        else { status = "Load failed: " + sf.getFileName() + " - " + err; statusError = true; ++uiChangeCounter; }
+    }
+    else loadIntoLayer (l, sf, preset, preview, {});
+}
+
+// Applies a complete saved state: parameters, layers, tuning. Used by DAW state recall and quick presets.
 void SFTunePlayerProcessor::applyState (const juce::ValueTree& stateIn, bool syncLoad, bool preview)
 {
     auto state = stateIn.createCopy();
+    auto saved = state.getChildWithName (ID::layersTree);
+    state.removeChild (saved, nullptr);
+    if (saved.getNumChildren() == 0)        // a single sound (also everything saved before layers existed)
+    {
+        saved = juce::ValueTree (ID::layersTree);
+        juce::ValueTree only (ID::layerTree);
+        only.copyPropertiesFrom (state, nullptr);
+        saved.appendChild (only, nullptr);
+    }
+
+    const int count = juce::jlimit (1, maxLayers, saved.getNumChildren());
+    const int active = juce::jlimit (0, count - 1, (int) saved.getProperty ("active", 0));
+    {
+        const juce::ScopedLock sl (engineLock);
+        numLayers = count;
+        audioActive = -1;
+        activeLayer = active;
+    }
+    for (int i = count; i < maxLayers; ++i) clearLayer (*layers[(size_t) i]);
+    for (int i = 0; i < count; ++i)
+    {
+        auto& l = *layers[(size_t) i];
+        const auto t = saved.getChild (i);
+        if (count > 1 && t.getProperty ("soundFile").toString().isEmpty()) clearLayer (l);
+        l.muted = (bool) t.getProperty ("muted", false);
+        l.values.clear();
+        for (auto& id : ID::perLayer) if (t.hasProperty (id)) l.values[id] = (float) t.getProperty (id);
+        const juce::ScopedLock sl (engineLock);
+        l.params = makeParams (l.values);
+    }
     if (state.getType() == apvts.state.getType())
-        apvts.replaceState (state);
+        apvts.replaceState (state);         // = the active layer's values
+    setAudioActive (active);
+
+    for (int i = 0; i < count; ++i) restoreLayerSound (*layers[(size_t) i], saved.getChild (i), syncLoad, preview);
 
     juce::String msg;
-    const juce::File sf (state.getProperty ("soundFile").toString());
-    const int preset = (int) state.getProperty ("preset", 0);
-    if (sf.existsAsFile())
-    {
-        if (sf == soundFile && bank != nullptr && ! loading) { selectPreset (preset); if (preview) previewSound(); }
-        else if (syncLoad) { if (loadSoundFile (sf, msg)) selectPreset (preset); }
-        else loadSoundFileAsync (sf, preset, preview);
-    }
-    else if (sf != juce::File())
-    {
-        status = "File not found: " + sf.getFullPathName();
-        statusError = true;
-    }
-
     const juce::File tf (state.getProperty ("tuningFile").toString());
     if (tf.existsAsFile())
     {
@@ -324,28 +607,31 @@ void SFTunePlayerProcessor::setBrowseFolder (const juce::File& folder)
     });
 }
 
-void SFTunePlayerProcessor::selectPreset (int index)
+void SFTunePlayerProcessor::selectPreset (int index) { selectLayerPreset (cur(), index); }
+
+void SFTunePlayerProcessor::selectLayerPreset (Layer& l, int index)
 {
     const juce::ScopedLock sl (engineLock);
-    engine.setPreset (index);
-    presetIndex = engine.getPresetIndex();
+    l.engine.setPreset (index);
+    l.presetIndex = l.engine.getPresetIndex();
     ++uiChangeCounter;
 }
 
 juce::StringArray SFTunePlayerProcessor::getPresetNames() const
 {
     juce::StringArray names;
-    if (auto b = bank)
+    if (auto b = cur().bank)
         for (auto& p : b->presets)
             names.add (SoundBankLoader::presetLabel (p.bank, p.program, p.name));
     return names;
 }
 
-int SFTunePlayerProcessor::getNumPrograms() { return bank != nullptr ? std::max (1, (int) bank->presets.size()) : 1; }
-int SFTunePlayerProcessor::getCurrentProgram() { return presetIndex.load(); }
-void SFTunePlayerProcessor::setCurrentProgram (int index) { if (bank != nullptr) selectPreset (index); }
+int SFTunePlayerProcessor::getNumPrograms() { return cur().bank != nullptr ? std::max (1, (int) cur().bank->presets.size()) : 1; }
+int SFTunePlayerProcessor::getCurrentProgram() { return cur().presetIndex.load(); }
+void SFTunePlayerProcessor::setCurrentProgram (int index) { if (cur().bank != nullptr) selectPreset (index); }
 const juce::String SFTunePlayerProcessor::getProgramName (int index)
 {
+    const auto& bank = cur().bank;
     if (bank != nullptr && juce::isPositiveAndBelow (index, (int) bank->presets.size())) return bank->presets[(size_t) index].name;
     return "Default";
 }
@@ -355,7 +641,7 @@ void SFTunePlayerProcessor::pushTuning (const TuningTable& t)
 {
     tuning = t;
     const juce::ScopedLock sl (engineLock);
-    engine.setTuning (t);
+    for (auto& l : layers) l->engine.setTuning (t);
 }
 
 void SFTunePlayerProcessor::rebuildScalaTuning()
@@ -454,12 +740,8 @@ void SFTunePlayerProcessor::timerCallback()
 // ---------------------------------------------------------------------------
 void SFTunePlayerProcessor::getStateInformation (juce::MemoryBlock& destData)
 {
-    auto state = apvts.copyState();
-    state.setProperty ("soundFile", soundFile.getFullPathName(), nullptr);
-    state.setProperty ("preset", presetIndex.load(), nullptr);
-    state.setProperty ("tuningFile", tuningFile.getFullPathName(), nullptr);
+    auto state = createState (true);
     state.setProperty ("browseFolder", browseFolder.getFullPathName(), nullptr);
-    state.setProperty ("kbmFile", tuningKind == TuningKind::scala ? kbmFile.getFullPathName() : juce::String(), nullptr);
     if (auto xml = state.createXml()) copyXmlToBinary (*xml, destData);
 }
 

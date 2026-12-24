@@ -249,13 +249,16 @@ SFTunePlayerEditor::SFTunePlayerEditor (SFTunePlayerProcessor& p)
     previewToggle.onClick = [this] { proc.settings->setPreviewEnabled (previewToggle.getToggleState()); };
 
     // ---- quick presets ----
-    addAndMakeVisible (slotHeader);
-    slotHeader.setText ("QUICK PRESETS   tap = recall  /  tap an empty slot = save  /  right-click = save, rename, clear",
-                        juce::dontSendNotification);
-    slotHeader.setFont (juce::FontOptions (11.5f, juce::Font::bold));
-    slotHeader.setColour (juce::Label::textColourId, Colours::dim);
-    slotHeader.setMinimumHorizontalScale (0.5f);
-    for (int i = 0; i < GlobalSettings::numSlots; ++i)
+    slotHeader.setText ("SINGLE PRESETS   the selected sound only   (tap = recall  /  empty slot = save  /  right-click = menu)", juce::dontSendNotification);
+    layerSlotHeader.setText ("LAYER PRESETS   all layers together", juce::dontSendNotification);
+    for (auto* l : { &slotHeader, &layerSlotHeader })
+    {
+        addAndMakeVisible (*l);
+        l->setFont (juce::FontOptions (11.5f, juce::Font::bold));
+        l->setColour (juce::Label::textColourId, Colours::dim);
+        l->setMinimumHorizontalScale (0.5f);
+    }
+    for (int i = 0; i < GlobalSettings::totalSlots; ++i)
     {
         auto* b = slotButtons.add (new SlotButton());
         addAndMakeVisible (b);
@@ -263,6 +266,20 @@ SFTunePlayerEditor::SFTunePlayerEditor (SFTunePlayerProcessor& p)
         b->onRightClick = [this, i] { slotMenu (i); };
     }
     proc.settings->addChangeListener (this);
+
+    // ---- layers ----
+    for (int i = 0; i < SFTunePlayerProcessor::maxLayers; ++i)
+    {
+        auto* c = layerChips.add (new LayerChip());
+        addChildComponent (c);
+        c->number = i + 1;
+        c->onSelect = [this, i] { proc.setActiveLayer (i); };
+        c->onMute   = [this, i] { proc.setLayerMuted (i, ! proc.isLayerMuted (i)); };
+        c->onRemove = [this, i] { proc.removeLayer (i); };
+    }
+    addAndMakeVisible (addLayerButton);
+    addLayerButton.setTooltip ("Play another sound at the same time. The library and the knobs then work on the new layer.");
+    addLayerButton.onClick = [this] { proc.addLayer(); };
 
     // ---- sound / tuning ----
     for (auto* b : { &loadTuningButton, &resetTuningButton }) addAndMakeVisible (*b);
@@ -364,8 +381,8 @@ SFTunePlayerEditor::SFTunePlayerEditor (SFTunePlayerProcessor& p)
 
     setWantsKeyboardFocus (false);
     setResizable (true, true);
-    setResizeLimits (980, 660, 1900, 1200);
-    setSize (1120, 740);
+    setResizeLimits (980, 740, 1900, 1200);
+    setSize (1120, 840);
 
     refreshFromProcessor();
     refreshSlots();
@@ -713,16 +730,75 @@ void SFTunePlayerEditor::SlotButton::paintButton (juce::Graphics& g, bool over, 
     g.drawFittedText (used ? name : juce::String ("+ save"), inner, juce::Justification::centredLeft, 2, 0.8f);
 }
 
+void SFTunePlayerEditor::LayerChip::paint (juce::Graphics& g)
+{
+    auto r = getLocalBounds().toFloat().reduced (0.5f);
+    g.setColour (active ? Colours::accent.darker (0.45f) : Colours::panelHi);
+    g.fillRoundedRectangle (r, 5.0f);
+    if (active) { g.setColour (Colours::accent); g.drawRoundedRectangle (r.reduced (0.5f), 5.0f, 1.5f); }
+
+    auto text = getLocalBounds().withRight (muteArea().getX()).reduced (8, 0);
+    g.setFont (juce::FontOptions (12.0f, juce::Font::bold));
+    g.setColour (Colours::accent2);
+    g.drawText (juce::String (number), text.removeFromLeft (14), juce::Justification::centredLeft);
+    g.setColour (name.isEmpty() || muted ? Colours::dim : Colours::text);
+    g.setFont (juce::FontOptions (13.0f, active ? juce::Font::bold : juce::Font::plain));
+    g.drawText (name.isEmpty() ? juce::String ("pick a sound") : name, text, juce::Justification::centredLeft, true);
+
+    auto m = muteArea().withSizeKeepingCentre (20, 18);
+    g.setColour (muted ? Colours::error : juce::Colours::white.withAlpha (0.08f));
+    g.fillRoundedRectangle (m.toFloat(), 3.0f);
+    g.setColour (muted ? Colours::bg : Colours::dim);
+    g.setFont (juce::FontOptions (11.0f, juce::Font::bold));
+    g.drawText ("M", m, juce::Justification::centred);
+
+    if (removable)
+    {
+        const auto x = removeArea().toFloat().withSizeKeepingCentre (8.0f, 8.0f);
+        g.setColour (Colours::dim);
+        g.drawLine ({ x.getTopLeft(), x.getBottomRight() }, 1.6f);
+        g.drawLine ({ x.getBottomLeft(), x.getTopRight() }, 1.6f);
+    }
+}
+
+void SFTunePlayerEditor::LayerChip::mouseUp (const juce::MouseEvent& e)
+{
+    const auto pos = e.getPosition();
+    if (! getLocalBounds().contains (pos)) return;
+    if (removable && removeArea().contains (pos)) { if (onRemove) onRemove(); }
+    else if (muteArea().contains (pos))           { if (onMute)   onMute(); }
+    else if (onSelect)                            onSelect();
+}
+
+void SFTunePlayerEditor::refreshLayers()
+{
+    const int n = proc.getNumLayers();
+    for (int i = 0; i < layerChips.size(); ++i)
+    {
+        auto* c = layerChips[i];
+        c->setVisible (i < n);
+        if (i >= n) continue;
+        c->name = proc.describeLayer (i);
+        c->active = i == proc.getActiveLayer();
+        c->muted = proc.isLayerMuted (i);
+        c->removable = n > 1;
+        c->setTooltip ("Layer " + juce::String (i + 1) + ": click to select, M = mute" + (n > 1 ? ", x = remove" : ""));
+        c->repaint();
+    }
+    addLayerButton.setVisible (n < layerChips.size());
+    if (n < layerChips.size()) addLayerButton.setBounds (layerChips[n]->getBounds());
+}
+
 void SFTunePlayerEditor::refreshSlots()
 {
     for (int i = 0; i < slotButtons.size(); ++i)
     {
         auto* b = slotButtons[i];
-        b->number = i + 1;
+        b->number = i % GlobalSettings::numSlots + 1;
         b->used = proc.settings->slotUsed (i);
         b->name = proc.settings->getSlotName (i);
         b->active = i == activeSlot;
-        b->setTooltip (b->used ? b->name + "  (right-click: overwrite / rename / clear)" : juce::String ("Tap to save the current sound here"));
+        b->setTooltip (b->used ? b->name + "  (right-click: overwrite / rename / clear)" : juce::String (i < GlobalSettings::firstLayerSlot ? "Tap to save the selected sound here" : "Tap to save all layers here"));
         b->repaint();
     }
 }
@@ -739,8 +815,9 @@ void SFTunePlayerEditor::slotMenu (int slot)
 {
     juce::PopupMenu m;
     const bool used = proc.settings->slotUsed (slot);
-    m.addSectionHeader ("Quick preset " + juce::String (slot + 1));
-    m.addItem (1, used ? "Overwrite with current sound" : "Save current sound here");
+    const bool layered = slot >= GlobalSettings::firstLayerSlot;
+    m.addSectionHeader ((layered ? "Layer preset " : "Single preset ") + juce::String (slot % GlobalSettings::numSlots + 1));
+    m.addItem (1, juce::String (used ? "Overwrite with " : "Save ") + (layered ? "all layers" : "the selected sound") + (used ? "" : " here"));
     m.addItem (2, "Rename...", used);
     m.addItem (3, "Clear", used);
     m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (slotButtons[slot]),
@@ -754,7 +831,7 @@ void SFTunePlayerEditor::slotMenu (int slot)
 
 void SFTunePlayerEditor::renameSlot (int slot)
 {
-    auto* w = new juce::AlertWindow ("Rename quick preset " + juce::String (slot + 1), {}, juce::MessageBoxIconType::NoIcon, this);
+    auto* w = new juce::AlertWindow ("Rename preset " + juce::String (slot % GlobalSettings::numSlots + 1), {}, juce::MessageBoxIconType::NoIcon, this);
     w->addTextEditor ("name", proc.settings->getSlotName (slot));
     w->addButton ("OK", 1, juce::KeyPress (juce::KeyPress::returnKey));
     w->addButton ("Cancel", 0, juce::KeyPress (juce::KeyPress::escapeKey));
@@ -774,6 +851,7 @@ void SFTunePlayerEditor::showMessage (const juce::String& m, bool error)
 void SFTunePlayerEditor::refreshFromProcessor()
 {
     lastUiCounter = proc.uiChangeCounter.load();
+    refreshLayers();
 
     // library
     const auto folder = proc.getBrowseFolder();
@@ -790,6 +868,7 @@ void SFTunePlayerEditor::refreshFromProcessor()
     juce::String title = sf.existsAsFile() ? sf.getFileNameWithoutExtension() : juce::String ("No sound loaded");
     if (! presetNames.isEmpty() && presetNames.size() > 1)
         title << "  -  " << presetNames[proc.getPresetIndex()].fromFirstOccurrenceOf ("  ", false, false);
+    if (proc.getNumLayers() > 1) title = "Layer " + juce::String (proc.getActiveLayer() + 1) + ":  " + title;
     soundLabel.setText (title, juce::dontSendNotification);
     tuningLabel.setText ("Tuning: " + proc.getTuningName(), juce::dontSendNotification);
     showMessage (proc.getStatus(), proc.statusIsError());
@@ -946,13 +1025,26 @@ void SFTunePlayerEditor::resized()
     tuningLabel.setBounds (tunRow);
     right.removeFromTop (8);
 
-    slotPanel = right.removeFromTop (78);
+    {
+        auto r = right.removeFromTop (34);
+        const int w = r.getWidth() / layerChips.size();
+        for (auto* c : layerChips) c->setBounds (r.removeFromLeft (w).withTrimmedRight (6));
+        right.removeFromTop (8);
+        refreshLayers();
+    }
+
+    slotPanel = right.removeFromTop (138);
     {
         auto r = slotPanel.reduced (10, 6);
-        slotHeader.setBounds (r.removeFromTop (18));
+        const int rowH = (r.getHeight() - 4) / 2;
+        auto single = r.removeFromTop (rowH);
         r.removeFromTop (4);
+        auto layered = r;
+        slotHeader.setBounds (single.removeFromTop (18));
+        layerSlotHeader.setBounds (layered.removeFromTop (18));
         const int w = r.getWidth() / GlobalSettings::numSlots;
-        for (auto* b : slotButtons) b->setBounds (r.removeFromLeft (w).reduced (2, 0));
+        for (int i = 0; i < slotButtons.size(); ++i)
+            slotButtons[i]->setBounds ((i < GlobalSettings::firstLayerSlot ? single : layered).removeFromLeft (w).reduced (2, 1));
     }
     right.removeFromTop (8);
 

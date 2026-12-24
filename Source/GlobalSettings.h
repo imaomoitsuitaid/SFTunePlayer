@@ -4,13 +4,15 @@
 
 // ============================================================================
 //  Settings shared by every instance of the plug-in and kept between projects:
-//  favourite sound files and presets inside them, the 8 quick-preset slots and the preview option.
+//  favourite sound files and presets inside them, the quick-preset slots and the preview option.
 //  Use through juce::SharedResourcePointer<GlobalSettings>.
 // ============================================================================
 class GlobalSettings : public juce::ChangeBroadcaster
 {
 public:
-    static constexpr int numSlots = 8;
+    static constexpr int numSlots = 8;                      // per kind
+    // slots 0..7: presets of a single sound; slots 8..15: presets of all layers together
+    static constexpr int firstLayerSlot = numSlots, totalSlots = 2 * numSlots;
 
     GlobalSettings()
     {

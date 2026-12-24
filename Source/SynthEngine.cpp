@@ -86,7 +86,7 @@ void SynthEngine::handleMidi (const juce::MidiMessage& m)
             default: break;
         }
     }
-    else if (m.isProgramChange() && bank != nullptr)
+    else if (m.isProgramChange() && bank != nullptr && respondsToProgramChange)
     {
         const int prog = m.getProgramChangeNumber();
         const int wantBank = bankMsb * 128 + bankLsb;

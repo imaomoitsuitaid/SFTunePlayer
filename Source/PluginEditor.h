@@ -76,7 +76,19 @@ private:
         }
     };
 
+    // one layer: click = select, M = mute, x = remove
+    struct LayerChip : public juce::Component, public juce::SettableTooltipClient
+    {
+        std::function<void()> onSelect, onMute, onRemove;
+        int number = 1; juce::String name; bool active = false, muted = false, removable = false;
+        void paint (juce::Graphics&) override;
+        void mouseUp (const juce::MouseEvent& e) override;
+        juce::Rectangle<int> removeArea() const { return getLocalBounds().removeFromRight (26); }
+        juce::Rectangle<int> muteArea() const { return getLocalBounds().withTrimmedRight (removable ? 26 : 4).removeFromRight (26); }
+    };
+
     void timerCallback() override;
+    void refreshLayers();
     void refreshSlots();
     void slotClicked (int slot);
     void slotMenu (int slot);
@@ -114,8 +126,10 @@ private:
     juce::TextButton randomFileButton { "Random" }, randomPresetButton { "Random" };
     juce::ToggleButton favOnlyToggle { "Favorites only" }, presetFavOnlyToggle { "Favorites only" }, previewToggle { "Preview sound on click" };
     juce::OwnedArray<SlotButton> slotButtons;
-    juce::Label slotHeader;
+    juce::Label slotHeader, layerSlotHeader;
     int activeSlot = -1;
+    juce::OwnedArray<LayerChip> layerChips;
+    juce::TextButton addLayerButton { "+ Add layer" };
     juce::Label folderLabel, countLabel, presetHeader;
     SearchBox searchBox;
     LibraryModel libraryModel { *this };

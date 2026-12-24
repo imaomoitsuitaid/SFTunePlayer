@@ -3,6 +3,7 @@
 #include "SynthEngine.h"
 #include "GlobalSettings.h"
 #include <functional>
+#include <map>
 
 // Runs only the most recently posted job (older pending jobs are dropped).
 class LatestJobThread : private juce::Thread
@@ -65,15 +66,32 @@ public:
                              const juce::String& presetLabel = {});   // background; result via getStatus()
     void previewSound();                                                   // plays a short note (C4) when enabled
 
-    // ---- quick presets (8 one-tap slots, shared across projects) ----
+    // ---- layers: up to 4 sounds played together ----
+    // The library, the PRESETS list, all knobs and the single-sound presets work on the active layer.
+    // Every layer keeps its own knob values; only the tuning is shared.
+    static constexpr int maxLayers = 4;
+    int  getNumLayers() const { return numLayers; }
+    int  getActiveLayer() const { return activeLayer; }
+    void addLayer();                       // starts without a sound, with the current knob values, and becomes active
+    void removeLayer (int index);          // the last remaining layer cannot be removed
+    void setActiveLayer (int index);
+    bool isLayerMuted (int index) const { return layers[(size_t) index]->muted.load(); }
+    void setLayerMuted (int index, bool muted) { layers[(size_t) index]->muted = muted; ++uiChangeCounter; }
+    juce::String describeLayer (int index) const;       // short name, empty without a sound
+    juce::File getLayerFile (int index) const { return layers[(size_t) index]->soundFile; }
+    int getLayerPresetIndex (int index) const { return layers[(size_t) index]->presetIndex.load(); }
+    bool isAnyLayerLoading() const;
+
+    // ---- quick presets (one-tap slots, shared across projects); see GlobalSettings for the two kinds ----
     void saveQuickPreset (int slot);
     void recallQuickPreset (int slot);
     juce::String describeCurrentSound() const;
+    juce::String describeAllLayers() const;
     juce::SharedResourcePointer<GlobalSettings> settings;
-    bool isLoading() const { return loading.load(); }
-    juce::File getSoundFile() const { return soundFile; }
-    juce::File getLoadingFile() const { return loadingFile; }
-    juce::String getLoadingPresetLabel() const { return loadingPresetLabel; }
+    bool isLoading() const { return cur().loading; }
+    juce::File getSoundFile() const { return cur().soundFile; }
+    juce::File getLoadingFile() const { return cur().loadingFile; }
+    juce::String getLoadingPresetLabel() const { return cur().loadingPresetLabel; }
     const juce::String& getStatus() const { return status; }
     bool statusIsError() const { return statusError; }
 
@@ -94,8 +112,8 @@ public:
     void selectPreset (int index);
 
     juce::StringArray getPresetNames() const;
-    int getPresetIndex() const { return presetIndex.load(); }
-    juce::String getSoundFileName() const { return soundFile.getFileName(); }
+    int getPresetIndex() const { return cur().presetIndex.load(); }
+    juce::String getSoundFileName() const { return cur().soundFile.getFileName(); }
     juce::String getTuningName() const;
     bool tuningUsesBaseNote() const { return tuningKind == TuningKind::scala; }
     double getKeyFrequency (int key) const;     // from the tuning, without the octave setting
@@ -114,11 +132,44 @@ private:
     EngineParams readParams() const;
 
     juce::CriticalSection engineLock;   // audio thread only ever try-locks
-    SynthEngine engine;
 
-    std::shared_ptr<SoundBank> bank;    // also owned by engine
-    juce::File soundFile, tuningFile, kbmFile;  // kbmFile: explicitly loaded .kbm
-    std::atomic<int> presetIndex { 0 };
+    struct Layer
+    {
+        SynthEngine engine;
+        std::shared_ptr<SoundBank> bank;    // also owned by engine
+        juce::File soundFile;
+        std::atomic<int> presetIndex { 0 };
+        std::atomic<bool> muted { false };
+
+        // knob values while the layer is not the active one (the active layer uses the live parameters)
+        std::map<juce::String, float> values;
+        EngineParams params;                // the same for the audio thread; guarded by engineLock
+
+        bool loading = false;               // message thread
+        juce::File loadingFile;
+        juce::String loadingPresetLabel;
+        std::atomic<int> loadRequestId { 0 };
+        LatestJobThread loader { "SFTunePlayer loader" };   // last member: stops before the rest goes away
+    };
+    std::array<std::unique_ptr<Layer>, maxLayers> layers;   // order, numLayers and audioActive: guarded by engineLock
+    int numLayers = 1, activeLayer = 0;
+    int audioActive = 0;                    // layer driven by the live parameters; -1 while switching
+    juce::AudioBuffer<float> mixBuffer;
+    Layer& cur() const { return *layers[(size_t) activeLayer]; }
+
+    std::map<juce::String, float> liveValues() const;
+    void setLiveValues (const std::map<juce::String, float>&);
+    EngineParams makeParams (const std::map<juce::String, float>&) const;
+    void setAudioActive (int index) { const juce::ScopedLock sl (engineLock); audioActive = index; }
+    void clearLayer (Layer&);
+    std::shared_ptr<SoundBank> findLoadedBank (const juce::File&, const Layer& except) const;
+    void loadIntoLayer (Layer&, const juce::File&, int preset, bool preview, const juce::String& presetLabel);
+    void restoreLayerSound (Layer&, const juce::ValueTree& source, bool syncLoad, bool preview);
+    void selectLayerPreset (Layer&, int index);
+    void previewWhenLoaded();
+    juce::ValueTree createState (bool withLayers);
+
+    juce::File tuningFile, kbmFile;  // kbmFile: explicitly loaded .kbm
 
     enum class TuningKind { equal, scala, tun } tuningKind = TuningKind::equal;
     ScalaScale scala;
@@ -127,14 +178,11 @@ private:
     TuningTable tuning = TuningTable::equalTemperament();
     int lastBaseNote = -1; double lastBaseFreq = -1.0;
 
-    void installBank (std::shared_ptr<SoundBank> newBank, const juce::File& f, int preset, const juce::String& warnings);
+    void installBank (Layer&, std::shared_ptr<SoundBank> newBank, const juce::File& f, int preset, const juce::String& warnings);
     std::shared_ptr<std::atomic<bool>> alive = std::make_shared<std::atomic<bool>> (true);
     int previewNoteOn = -1;
+    bool previewPending = false;
     void applyState (const juce::ValueTree& state, bool syncLoad, bool preview);
-    std::atomic<bool> loading { false };
-    std::atomic<int>  loadRequestId { 0 };
-    juce::File loadingFile;
-    juce::String loadingPresetLabel;
     juce::String status { "Choose a folder or open an SF2 / SFZ file" };
     bool statusError = false;
 
@@ -145,7 +193,7 @@ private:
     std::atomic<int> scanRequestId { 0 };
 
     // declared last: destroyed first, so no job runs while members are torn down
-    LatestJobThread loader { "SFTunePlayer loader" }, scanner { "SFTunePlayer scanner" };
+    LatestJobThread scanner { "SFTunePlayer scanner" };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (SFTunePlayerProcessor)
 };

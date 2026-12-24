@@ -31,6 +31,7 @@ public:
     void setTuning (const TuningTable& t);
     void setParams (const EngineParams& p) { params = p; }
 
+    void setRespondsToProgramChange (bool b) { respondsToProgramChange = b; }
     int  getPresetIndex() const { return presetIndex; }
     bool consumePresetChangedFlag() { auto f = presetChangedByMidi; presetChangedByMidi = false; return f; }
     const TuningTable& getTuning() const { return tuning; }
@@ -93,7 +94,7 @@ private:
     float pitchBend = 0.0f;              // -1..+1
     float cc7 = 1.0f, cc11 = 1.0f;
     int bankMsb = 0, bankLsb = 0;
-    bool presetChangedByMidi = false;
+    bool presetChangedByMidi = false, respondsToProgramChange = true;
     std::array<int, 128> lastVelocity {};
 
     std::vector<int> noteStack;          // held keys in press order (mono / legato)
