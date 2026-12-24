@@ -54,12 +54,57 @@ int main (int argc, char** argv)
         auto* voicesP = dynamic_cast<juce::RangedAudioParameter*> (sp->apvts.getParameter ("voices"));
         auto ok = [] (bool c, const char* what) { std::printf ("%s %s\n", c ? "[OK]  " : "[FAIL]", what); };
 
-        // favourites
+        // favourites (files)
         for (int i = 0; i < 8; ++i) sp->settings->clearSlot (i);
         if (sp->settings->isFavourite (files[3])) sp->settings->toggleFavourite (files[3]);
         sp->settings->toggleFavourite (files[3]);
         sp->settings->toggleFavourite (files[5]);
         ok (sp->settings->isFavourite (files[3]) && sp->settings->isFavourite (files[5]) && ! sp->settings->isFavourite (files[4]), "favourites toggle");
+
+        // favourite presets inside an SF2, driven through the real list box
+        {
+            juce::ListBox* list = nullptr; juce::ToggleButton* favOnly = nullptr;
+            for (auto* c : ed->getChildren())
+                if (auto* lb = dynamic_cast<juce::ListBox*> (c)) if (lb->getName() == "Presets") list = lb;
+            for (auto* c : ed->getChildren())
+                if (auto* t = dynamic_cast<juce::ToggleButton*> (c))
+                    if (list != nullptr && t->getButtonText() == "Favorites only" && t->getY() > list->getY() - 40) favOnly = t;
+            const auto sf = sp->getSoundFile();
+            const auto names = sp->getPresetNames();
+            for (auto& n : names) if (sp->settings->isFavouritePreset (sf, n)) sp->settings->toggleFavouritePreset (sf, n);
+            pump (100);
+            auto clickRow = [&] (int row, float x)
+            {
+                const juce::Point<float> pos (x, 10.0f);
+                const juce::MouseEvent e (juce::Desktop::getInstance().getMainMouseSource(), pos, juce::ModifierKeys::leftButtonModifier,
+                                          1.0f, 0.0f, 0.0f, 0.0f, 0.0f, list, list, juce::Time::getCurrentTime(), pos, juce::Time::getCurrentTime(), 1, false);
+                list->getListBoxModel()->listBoxItemClicked (row, e);
+                pump (100);
+            };
+            auto setFavOnly = [&] (bool b) { favOnly->setToggleState (b, juce::dontSendNotification); favOnly->onClick(); pump (100); };
+            auto rows = [&] { return list->getListBoxModel()->getNumRows(); };
+
+            ok (list != nullptr && favOnly != nullptr && names.size() >= 2 && rows() == names.size(), "preset list shows every preset");
+            sp->selectPreset (0); pump (150);
+            clickRow (1, 60.0f);
+            ok (! sp->settings->isFavouritePreset (sf, names[1]), "click on the preset name does not star it");
+            clickRow (1, (float) list->getVisibleRowWidth() - 12.0f);
+            ok (sp->settings->isFavouritePreset (sf, names[1]) && ! sp->settings->isFavouritePreset (sf, names[0]), "click on the star stars that preset only");
+            ok (! sp->settings->isFavouritePreset (files[0], names[1]), "same preset name in another file is not starred");
+            setFavOnly (true);
+            ok (rows() == 1 && sp->getPresetIndex() == 0 && list->getSelectedRow() == -1, "favorites only: 1 row, sound unchanged");
+            list->selectRow (0); pump (150);
+            ok (sp->getPresetIndex() == 1, "favorites only: row 0 selects the right preset (index 1)");
+            clickRow (0, (float) list->getVisibleRowWidth() - 12.0f);
+            ok (rows() == 0 && sp->getPresetIndex() == 1, "un-star removes the row, sound unchanged");
+            setFavOnly (false);
+            ok (rows() == names.size() && list->getSelectedRow() == 1, "filter off: all presets, current one highlighted");
+            clickRow (1, (float) list->getVisibleRowWidth() - 12.0f);
+            pump (700);     // settings are written after 500 ms
+            GlobalSettings reloaded;
+            ok (reloaded.isFavouritePreset (sf, names[1]), "favourite preset survives a reload from disk");
+            sp->selectPreset (0); pump (900);
+        }
 
         // quick presets: slot 1 = sine + Mono ; slot 2 = another file + 8 voices
         voicesP->setValueNotifyingHost (voicesP->convertTo0to1 (1));

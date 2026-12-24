@@ -45,9 +45,10 @@ private:
     struct PresetModel : public juce::ListBoxModel
     {
         explicit PresetModel (SFTunePlayerEditor& e) : ed (e) {}
-        int getNumRows() override { return ed.presetNames.size(); }
+        int getNumRows() override { return (int) ed.filteredPresets.size(); }
         void paintListBoxItem (int row, juce::Graphics&, int w, int h, bool selected) override;
         void selectedRowsChanged (int row) override { ed.presetSelectionChanged (row); }
+        void listBoxItemClicked (int row, const juce::MouseEvent& e) override;
         SFTunePlayerEditor& ed;
     };
 
@@ -85,12 +86,13 @@ private:
     void changeListenerCallback (juce::ChangeBroadcaster* b) override
     {
         if (b == &updater->broadcaster) refreshUpdateUi();
-        else { refreshSlots(); rebuildFilter(); }
+        else { refreshSlots(); rebuildFilter(); rebuildPresetFilter(); }
     }
 
     void refreshFromProcessor();
     void refreshUpdateUi();
     void rebuildFilter();
+    void rebuildPresetFilter();
     void syncLibrarySelection();
     void librarySelectionChanged (int row);
     void presetSelectionChanged (int row);
@@ -105,7 +107,7 @@ private:
     // library panel
     juce::TextButton folderButton { "Choose Folder..." }, rescanButton { "Rescan" }, openFileButton { "Open File..." };
     juce::TextButton prevButton { "< Prev" }, nextButton { "Next >" };
-    juce::ToggleButton favOnlyToggle { "Favorites only" }, previewToggle { "Preview sound on click" };
+    juce::ToggleButton favOnlyToggle { "Favorites only" }, presetFavOnlyToggle { "Favorites only" }, previewToggle { "Preview sound on click" };
     juce::OwnedArray<SlotButton> slotButtons;
     juce::Label slotHeader;
     int activeSlot = -1;
@@ -116,6 +118,7 @@ private:
     juce::ListBox libraryList { "Library", &libraryModel }, presetList { "Presets", &presetModel };
     std::vector<int> filtered;              // indices into proc.getLibraryFiles()
     juce::StringArray presetNames;
+    std::vector<int> filteredPresets;       // indices into presetNames
     int librarySizeSeen = -1;
     bool syncingSelection = false;
 

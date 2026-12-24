@@ -4,7 +4,7 @@
 
 // ============================================================================
 //  Settings shared by every instance of the plug-in and kept between projects:
-//  favourite sound files, the 8 quick-preset slots and the preview option.
+//  favourite sound files and presets inside them, the 8 quick-preset slots and the preview option.
 //  Use through juce::SharedResourcePointer<GlobalSettings>.
 // ============================================================================
 class GlobalSettings : public juce::ChangeBroadcaster
@@ -23,6 +23,8 @@ public:
         props.setStorageParameters (o);
         favourites.addLines (file().getValue ("favourites"));
         favourites.removeEmptyStrings();
+        favouritePresets.addLines (file().getValue ("favouritePresets"));
+        favouritePresets.removeEmptyStrings();
     }
 
     // ---- favourites (full paths) ----
@@ -35,6 +37,20 @@ public:
         sendChangeMessage();
     }
     int numFavourites() const { return favourites.size(); }
+
+    // ---- favourite presets inside a sound file ----
+    // presetName is the text from getPresetNames(), i.e. "bank:program  name"
+    bool isFavouritePreset (const juce::File& f, const juce::String& presetName) const
+    {
+        return favouritePresets.contains (presetKey (f, presetName));
+    }
+    void toggleFavouritePreset (const juce::File& f, const juce::String& presetName)
+    {
+        const auto k = presetKey (f, presetName);
+        if (favouritePresets.contains (k)) favouritePresets.removeString (k); else favouritePresets.add (k);
+        file().setValue ("favouritePresets", favouritePresets.joinIntoString ("\n"));
+        sendChangeMessage();
+    }
 
     // ---- quick presets ----
     bool slotUsed (int i) const          { return getSlotXml (i).isNotEmpty(); }
@@ -61,5 +77,10 @@ public:
 private:
     juce::PropertiesFile& file() const { return *const_cast<juce::ApplicationProperties&> (props).getUserSettings(); }
     juce::ApplicationProperties props;
-    juce::StringArray favourites;
+    // one line per favourite; '|' cannot occur in Windows file names
+    static juce::String presetKey (const juce::File& f, const juce::String& presetName)
+    {
+        return f.getFullPathName() + "|" + presetName.replaceCharacters ("\r\n", "  ");
+    }
+    juce::StringArray favourites, favouritePresets;
 };

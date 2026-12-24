@@ -41,7 +41,8 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Configure
-        run: cmake -B build -A x64 -DSFTP_VERSION=${{ needs.version.outputs.version }} -DSFTP_GITHUB_REPO=${{ github.repository }}
+        # quoted: PowerShell splits an unquoted -DX=1.2.0 at the first dot, which built the plug-in as "v1"
+        run: cmake -B build -A x64 "-DSFTP_VERSION=${{ needs.version.outputs.version }}" "-DSFTP_GITHUB_REPO=${{ github.repository }}"
 
       - name: Build
         run: cmake --build build --config Release --parallel --target SFTunePlayer_VST3 SFTunePlayer_Standalone

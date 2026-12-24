@@ -97,17 +97,30 @@ juce::String SFTunePlayerEditor::LibraryModel::getTooltipForRow (int row)
 
 void SFTunePlayerEditor::PresetModel::paintListBoxItem (int row, juce::Graphics& g, int w, int h, bool selected)
 {
-    if (! juce::isPositiveAndBelow (row, ed.presetNames.size())) return;
+    if (! juce::isPositiveAndBelow (row, (int) ed.filteredPresets.size())) return;
     if (selected)     g.fillAll (Colours::accent.withAlpha (0.28f));
     else if (row % 2) g.fillAll (juce::Colours::white.withAlpha (0.025f));
-    const auto full = ed.presetNames[row];
+    const auto full = ed.presetNames[ed.filteredPresets[(size_t) row]];
     auto r = juce::Rectangle<int> (0, 0, w, h).reduced (8, 0);
+    drawStar (g, r.removeFromRight (18).withSizeKeepingCentre (16, 16).toFloat(),
+              ed.proc.settings->isFavouritePreset (ed.proc.getSoundFile(), full));
+    r.removeFromRight (6);
     g.setFont (juce::FontOptions (11.0f));
     g.setColour (Colours::dim);
     g.drawText (full.upToFirstOccurrenceOf ("  ", false, false), r.removeFromLeft (58), juce::Justification::centredLeft);
     g.setColour (Colours::text);
     g.setFont (juce::FontOptions (13.5f));
     g.drawText (full.fromFirstOccurrenceOf ("  ", false, false), r, juce::Justification::centredLeft, true);
+}
+
+void SFTunePlayerEditor::PresetModel::listBoxItemClicked (int row, const juce::MouseEvent& e)
+{
+    if (! juce::isPositiveAndBelow (row, (int) ed.filteredPresets.size())) return;
+    if (e.x > ed.presetList.getVisibleRowWidth() - 34)
+    {
+        ed.proc.settings->toggleFavouritePreset (ed.proc.getSoundFile(), ed.presetNames[ed.filteredPresets[(size_t) row]]);
+        ed.presetList.repaintRow (row);
+    }
 }
 
 // ============================================================================
@@ -175,13 +188,14 @@ SFTunePlayerEditor::SFTunePlayerEditor (SFTunePlayerProcessor& p)
     libraryList.setRowHeight (34);
     presetList.setRowHeight (24);
 
-    for (auto* t : { &favOnlyToggle, &previewToggle })
+    for (auto* t : { &favOnlyToggle, &presetFavOnlyToggle, &previewToggle })
     {
         addAndMakeVisible (*t);
         t->setColour (juce::ToggleButton::textColourId, Colours::text);
         t->setColour (juce::ToggleButton::tickColourId, Colours::accent2);
     }
     favOnlyToggle.onClick = [this] { rebuildFilter(); };
+    presetFavOnlyToggle.onClick = [this] { rebuildPresetFilter(); };
     previewToggle.setToggleState (proc.settings->previewEnabled(), juce::dontSendNotification);
     previewToggle.onClick = [this] { proc.settings->setPreviewEnabled (previewToggle.getToggleState()); };
 
@@ -356,6 +370,35 @@ void SFTunePlayerEditor::rebuildFilter()
                             juce::dontSendNotification);
 }
 
+void SFTunePlayerEditor::rebuildPresetFilter()
+{
+    const bool favOnly = presetFavOnlyToggle.getToggleState();
+    const auto file = proc.getSoundFile();
+    int currentRow = -1;
+
+    filteredPresets.clear();
+    for (int i = 0; i < presetNames.size(); ++i)
+    {
+        if (favOnly && ! proc.settings->isFavouritePreset (file, presetNames[i])) continue;
+        if (i == proc.getPresetIndex()) currentRow = (int) filteredPresets.size();
+        filteredPresets.push_back (i);
+    }
+
+    {
+        // the row <-> preset mapping changed: move the highlight without loading anything
+        const juce::ScopedValueSetter<bool> svs (syncingSelection, true);
+        presetList.updateContent();
+        if (currentRow >= 0) { if (presetList.getSelectedRow() != currentRow) presetList.selectRow (currentRow); }
+        else presetList.deselectAllRows();
+    }
+    presetList.repaint();
+
+    juce::String title ("PRESETS");
+    if (! presetNames.isEmpty())
+        title << "  (" << (favOnly ? juce::String ((int) filteredPresets.size()) + " / " : juce::String()) << presetNames.size() << ")";
+    presetHeader.setText (title, juce::dontSendNotification);
+}
+
 void SFTunePlayerEditor::syncLibrarySelection()
 {
     const auto target = proc.isLoading() ? proc.getLoadingFile() : proc.getSoundFile();
@@ -390,8 +433,10 @@ void SFTunePlayerEditor::stepFile (int delta)
 
 void SFTunePlayerEditor::presetSelectionChanged (int row)
 {
-    if (syncingSelection || row < 0 || row == proc.getPresetIndex()) return;
-    proc.selectPreset (row);
+    if (syncingSelection || ! juce::isPositiveAndBelow (row, (int) filteredPresets.size())) return;
+    const int preset = filteredPresets[(size_t) row];
+    if (preset == proc.getPresetIndex()) return;
+    proc.selectPreset (preset);
     proc.previewSound();
 }
 
@@ -536,15 +581,8 @@ void SFTunePlayerEditor::refreshFromProcessor()
 
     // presets
     presetNames = proc.getPresetNames();
-    presetList.updateContent();
-    {
-        const juce::ScopedValueSetter<bool> svs (syncingSelection, true);
-        if (! presetNames.isEmpty()) { presetList.selectRow (proc.getPresetIndex()); presetList.scrollToEnsureRowIsOnscreen (proc.getPresetIndex()); }
-        else presetList.deselectAllRows();
-    }
-    presetHeader.setText ("PRESETS" + (presetNames.size() > 0 ? "  (" + juce::String (presetNames.size()) + ")" : juce::String()),
-                          juce::dontSendNotification);
-    presetList.repaint();
+    rebuildPresetFilter();
+    if (presetList.getSelectedRow() >= 0) presetList.scrollToEnsureRowIsOnscreen (presetList.getSelectedRow());
 
     const auto sf = proc.getSoundFile();
     juce::String title = sf.existsAsFile() ? sf.getFileNameWithoutExtension() : juce::String ("No sound loaded");
@@ -676,7 +714,10 @@ void SFTunePlayerEditor::resized()
         countLabel.setBounds (nav);
 
         presetArea.removeFromTop (10);
-        presetHeader.setBounds (presetArea.removeFromTop (18));
+        auto presetRow = presetArea.removeFromTop (22);
+        presetFavOnlyToggle.setBounds (presetRow.removeFromRight (130));
+        presetHeader.setBounds (presetRow);
+        presetArea.removeFromTop (2);
         presetList.setBounds (presetArea);
     }
     area.removeFromLeft (10);
