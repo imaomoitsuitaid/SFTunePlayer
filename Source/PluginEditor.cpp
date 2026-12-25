@@ -11,7 +11,10 @@ namespace Colours
     const juce::Colour text     { 0xffe4e6ea };
     const juce::Colour dim      { 0xff8d939e };
     const juce::Colour error    { 0xffe07a6a };
+    const juce::Colour layers   { 0xffa98ee6 };     // everything about presets of all layers together
 }
+
+static juce::Colour kindColour (bool layered) { return layered ? Colours::layers : Colours::accent; }
 
 static void drawPanel (juce::Graphics& g, juce::Rectangle<int> r, const juce::String& title)
 {
@@ -255,13 +258,14 @@ SFTunePlayerEditor::SFTunePlayerEditor (SFTunePlayerProcessor& p)
     previewToggle.onClick = [this] { proc.settings->setPreviewEnabled (previewToggle.getToggleState()); };
 
     // ---- quick presets ----
-    slotHeader.setText ("SINGLE PRESETS   the selected sound only   (drag onto a folder  /  right-click = more)", juce::dontSendNotification);
-    layerSlotHeader.setText ("LAYER PRESETS   all layers together", juce::dontSendNotification);
+    slotHeader.setText ("SINGLE PRESETS   -   one sound   (drag onto a folder  /  right-click = more)", juce::dontSendNotification);
+    layerSlotHeader.setText ("LAYER PRESETS   -   all layers together", juce::dontSendNotification);
     for (auto* l : { &slotHeader, &layerSlotHeader })
     {
+        const auto headerColour = kindColour (l == &layerSlotHeader);
         addAndMakeVisible (*l);
         l->setFont (juce::FontOptions (11.5f, juce::Font::bold));
-        l->setColour (juce::Label::textColourId, Colours::dim);
+        l->setColour (juce::Label::textColourId, headerColour);
         l->setMinimumHorizontalScale (0.5f);
     }
     for (int i = 0; i < 2 * slotsPerRow; ++i)
@@ -834,26 +838,44 @@ void SFTunePlayerEditor::filesDropped (const juce::StringArray& files, int, int)
 void SFTunePlayerEditor::SlotButton::paintButton (juce::Graphics& g, bool over, bool down)
 {
     const bool used = slot >= 0;
+    const auto colour = kindColour (layered);
     auto r = getLocalBounds().toFloat().reduced (0.5f);
-    juce::Colour fill = active ? Colours::accent.darker (0.35f) : used ? Colours::panelHi : Colours::bg;
+
+    // layer presets look like a stack of cards
+    if (layered)
+    {
+        for (int i = 2; i > 0; --i)
+        {
+            g.setColour (colour.withMultipliedBrightness (i == 2 ? 0.4f : 0.6f).withMultipliedAlpha (used ? 1.0f : 0.5f));
+            g.fillRoundedRectangle (r.withTrimmedLeft (3.0f * (float) i).withTrimmedRight (3.0f * (float) i).withTrimmedBottom (2.5f * (float) (2 - i)), 4.0f);
+        }
+        r = r.withTrimmedBottom (5.0f);
+    }
+
+    juce::Colour fill = used ? Colours::panelHi.interpolatedWith (colour, active ? 0.55f : layered ? 0.24f : 0.06f) : Colours::bg;
     if (over) fill = fill.brighter (0.12f);
     if (down) fill = fill.brighter (0.25f);
     g.setColour (fill);
     g.fillRoundedRectangle (r, 5.0f);
-    auto inner = getLocalBounds().reduced (7, 3);
+    auto inner = r.toNearestInt().reduced (7, layered ? 2 : 3);
     if (! used)
     {
-        g.setColour (Colours::dim.withAlpha (0.4f));
+        g.setColour (colour.withAlpha (0.6f));
         g.drawRoundedRectangle (r.reduced (0.5f), 5.0f, 1.0f);
-        g.setColour (Colours::dim);
+        g.setColour (colour);
         g.setFont (juce::FontOptions (12.5f));
-        g.drawText ("+ save", inner, juce::Justification::centred);
+        g.drawFittedText (layered ? "+ save layers" : "+ save sound", inner, juce::Justification::centred, 2, 0.8f);
         return;
+    }
+    if (active)
+    {
+        g.setColour (colour.brighter (0.4f));
+        g.drawRoundedRectangle (r.reduced (0.75f), 5.0f, 1.5f);
     }
     auto top = inner.removeFromTop (13);
     drawStar (g, starArea().withSizeKeepingCentre (13, 13).toFloat(), starred);
     top.removeFromRight (16);
-    g.setColour (active ? Colours::text : Colours::accent2);
+    g.setColour (active ? Colours::text : colour);
     g.setFont (juce::FontOptions (11.0f, juce::Font::bold));
     g.drawText (juce::String (number), top.removeFromLeft (number > 9 ? 17 : 11), juce::Justification::topLeft);
     g.setColour (active ? Colours::text.withAlpha (0.7f) : Colours::dim);
@@ -1026,7 +1048,7 @@ void SFTunePlayerEditor::refreshLayers()
 // ============================================================================
 //  Organizer
 // ============================================================================
-static constexpr int folderTileHeight = 44, cardHeight = 46, minCardWidth = 116;
+static constexpr int folderTileHeight = 44, cardHeight = 50, minCardWidth = 116;
 
 juce::Rectangle<int> SFTunePlayerEditor::FolderGrid::tile (int index) const
 {
@@ -1113,6 +1135,8 @@ void SFTunePlayerEditor::FolderGrid::itemDropped (const SourceDetails& d)
 SFTunePlayerEditor::Organizer::Organizer()
 {
     for (auto* b : { &saveSingle, &saveLayers, &close }) addAndMakeVisible (*b);
+    saveSingle.setColour (juce::TextButton::textColourOffId, kindColour (false));
+    saveLayers.setColour (juce::TextButton::textColourOffId, kindColour (true));
     saveSingle.setTooltip ("One tap: the selected sound goes into the folder that is open here");
     saveLayers.setTooltip ("One tap: all layers together go into the folder that is open here");
     gridView.setViewedComponent (&grid, false);
@@ -1211,7 +1235,8 @@ void SFTunePlayerEditor::refreshOrganizer()
         b->name = st.getSlotName (slot);
         b->starred = st.isSlotFavourite (slot);
         b->active = slot == activeSlot;
-        b->folder = GlobalSettings::isLayerSlot (slot) ? "layers" : "";
+        b->layered = GlobalSettings::isLayerSlot (slot);
+        b->folder = b->layered ? "layers" : "";
         if (grid.selected == FolderGrid::all && folder.isNotEmpty()) b->folder = folder;
         b->setTooltip (b->name + "  (drag onto a folder / right-click for more)");
         b->repaint();
@@ -1271,6 +1296,7 @@ void SFTunePlayerEditor::refreshSlots()
             const int index = slotPage[kind] * slotsPerRow + i;
             b->setVisible (index < count || (index == count && ! filtering));
             b->slot = index < count ? visible[kind][(size_t) index] : -1;
+            b->layered = kind == 1;
             b->number = index + 1;
             b->active = b->slot >= 0 && b->slot == activeSlot;
             if (b->slot >= 0)
@@ -1565,6 +1591,14 @@ void SFTunePlayerEditor::paint (juce::Graphics& g)
 
     drawPanel (g, libPanel, "LIBRARY");
     drawPanel (g, slotPanel, "");
+    for (int kind = 0; kind < 2; ++kind)            // one band per kind of preset
+    {
+        const auto band = slotRows[kind].toFloat();
+        g.setColour (kindColour (kind == 1).withAlpha (kind == 1 ? 0.13f : 0.07f));
+        g.fillRoundedRectangle (band, 5.0f);
+        g.setColour (kindColour (kind == 1));
+        g.fillRoundedRectangle (band.withWidth (3.0f), 1.5f);
+    }
     drawPanel (g, envPanel, proc.getNumLayers() > 1 ? "AMP ENVELOPE  (all layers)" : "AMP ENVELOPE");
     drawPanel (g, playPanel, proc.getNumLayers() > 1 ? "PLAY MODE / PORTAMENTO  (all layers)" : "PLAY MODE / PORTAMENTO");
     drawPanel (g, arpPanel, "ARPEGGIATOR");
@@ -1672,7 +1706,7 @@ void SFTunePlayerEditor::resized()
         refreshLayers();
     }
 
-    slotPanel = right.removeFromTop (164);
+    slotPanel = right.removeFromTop (178);
     {
         auto r = slotPanel.reduced (10, 6);
         auto bar = r.removeFromTop (24);
@@ -1687,10 +1721,13 @@ void SFTunePlayerEditor::resized()
         bar.removeFromRight (6);
         folderTabs.setBounds (bar);
         folderTabs.scrollTo (folderTabs.scroll);
-        const int rowH = (r.getHeight() - 4) / 2;
-        auto single = r.removeFromTop (rowH);
-        r.removeFromTop (4);
-        auto layered = r;
+        const int singleH = (r.getHeight() - 7 - 5) / 2;
+        auto single = r.removeFromTop (singleH);
+        r.removeFromTop (7);
+        auto layered = r;                       // 5 px taller: room for the stack under each card
+        slotRows[0] = single;
+        slotRows[1] = layered;
+        for (auto* row : { &single, &layered }) *row = row->withTrimmedLeft (6).withTrimmedRight (2).withTrimmedBottom (3);
         for (int kind = 0; kind < 2; ++kind)
         {
             auto header = (kind == 0 ? single : layered).removeFromTop (18);
@@ -1699,7 +1736,7 @@ void SFTunePlayerEditor::resized()
             pageButtons[kind][0].setBounds (header.removeFromRight (26).reduced (0, 1));
             (kind == 0 ? slotHeader : layerSlotHeader).setBounds (header);
         }
-        const int w = r.getWidth() / slotsPerRow;
+        const int w = single.getWidth() / slotsPerRow;
         for (int i = 0; i < slotButtons.size(); ++i)
             slotButtons[i]->setBounds ((i < slotsPerRow ? single : layered).removeFromLeft (w).reduced (2, 1));
     }

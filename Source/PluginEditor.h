@@ -79,7 +79,7 @@ private:
         std::function<void()> onRightClick, onStar;
         std::function<bool (int)> onWheel;                      // false: let the surrounding list scroll
         bool dragged = false;                                   // this press became a drag: not a click
-        int slot = -1, number = 1; juce::String name, folder; bool active = false, starred = false;
+        int slot = -1, number = 1; juce::String name, folder; bool active = false, starred = false, layered = false;
         juce::Rectangle<int> starArea() const { return getLocalBounds().removeFromRight (22).removeFromTop (20); }
         void paintButton (juce::Graphics&, bool over, bool down) override;
         void mouseDown (const juce::MouseEvent& e) override
@@ -297,6 +297,7 @@ private:
     std::unique_ptr<juce::FileChooser> chooser;
 
     juce::Rectangle<int> libPanel, envPanel, playPanel, arpPanel, outPanel, slotPanel;
+    juce::Rectangle<int> slotRows[2];               // single presets, layer presets
     int lastUiCounter = -1;
     std::atomic<int> lastNote { -1 };
     int shownNote = -2, shownOctave = 0;
