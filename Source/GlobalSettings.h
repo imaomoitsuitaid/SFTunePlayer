@@ -140,6 +140,14 @@ public:
         if (any) changed();
     }
 
+    // ---- the library folder chosen last, for every project and every new instance ----
+    juce::File getLibraryFolder() const
+    {
+        const auto path = file().getValue ("libraryFolder");
+        return juce::File::isAbsolutePath (path) ? juce::File (path) : juce::File();
+    }
+    void setLibraryFolder (const juce::File& f) { file().setValue ("libraryFolder", f.getFullPathName()); }
+
     // ---- preview ----
     bool previewEnabled() const { return file().getBoolValue ("preview", true); }
     void setPreviewEnabled (bool b) { file().setValue ("preview", b); sendChangeMessage(); }

@@ -79,6 +79,38 @@ int main (int argc, char** argv)
                 "Max Voices maximum is 32, old value 64 becomes 32");
         }
 
+        // the chosen folder is there in new instances, and in projects saved with another one
+        {
+            juce::MemoryBlock project; sp->getStateInformation (project);           // was saved with /tmp/lib
+            const auto other = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("sftune other folder");
+            other.createDirectory(); files[0].copyFileTo (other.getChildFile ("only.sf2"));
+            auto fresh = [&] (bool withProject)
+            {
+                std::unique_ptr<juce::AudioProcessor> q (createPluginFilter());
+                auto* s2 = dynamic_cast<SFTunePlayerProcessor*> (q.get());
+                if (withProject) s2->setStateInformation (project.getData(), (int) project.getSize());
+                std::unique_ptr<juce::AudioProcessorEditor> e2 (q->createEditor());
+                for (int k = 0; k < 40 && (s2->isScanning() || s2->isIndexingPresets()); ++k) pump (25);
+                const auto result = s2->getBrowseFolder().getFileName() + ":" + juce::String (s2->getLibraryFiles().size());
+                e2.reset();
+                return result;
+            };
+            const auto lib = sp->getBrowseFolder().getFileName() + ":" + juce::String (files.size());
+            sp->settings->setLibraryFolder ({});
+            ok (fresh (false) == ":0", "no folder chosen yet: empty library");
+            ok (fresh (true) == lib && fresh (false) == lib, "folder of an old project becomes the remembered one");
+            sp->settings->setLibraryFolder (other);
+            ok (fresh (false) == "sftune other folder:1", "new instance opens the folder chosen last");
+            ok (fresh (true) == "sftune other folder:1", "so does a project saved with another folder");
+            pump (700);
+            { GlobalSettings again; ok (again.getLibraryFolder() == other, "folder survives a restart"); }
+            other.deleteRecursively();
+            ok (fresh (true) == lib && fresh (false) == ":0" && sp->settings->getLibraryFolder() == other, "remembered folder missing (unplugged drive): the project's one, and it is not forgotten");
+            sp->chooseBrowseFolder (juce::File (argv[1]));
+            for (int k = 0; k < 40 && (sp->isScanning() || sp->isIndexingPresets()); ++k) pump (25);
+            ok (fresh (false) == lib, "choosing a folder remembers it");
+        }
+
         // octave buttons
         {
             auto* octP = dynamic_cast<juce::RangedAudioParameter*> (sp->apvts.getParameter ("octave"));

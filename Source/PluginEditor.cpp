@@ -523,7 +523,7 @@ void SFTunePlayerEditor::chooseFolder()
                           [this] (const juce::FileChooser& fc)
     {
         const auto d = fc.getResult();
-        if (d.isDirectory()) { proc.setBrowseFolder (d); searchBox.clear(); searchBox.grabKeyboardFocus(); }
+        if (d.isDirectory()) { proc.chooseBrowseFolder (d); searchBox.clear(); searchBox.grabKeyboardFocus(); }
     });
 }
 
@@ -818,7 +818,7 @@ void SFTunePlayerEditor::filesDropped (const juce::StringArray& files, int, int)
     for (auto& path : files)
     {
         const juce::File f (path);
-        if (f.isDirectory())                     { proc.setBrowseFolder (f); return; }
+        if (f.isDirectory())                     { proc.chooseBrowseFolder (f); return; }
         if (f.hasFileExtension ("sf2;sfz"))      { proc.addUndoStep(); proc.loadSoundFileAsync (f); return; }
         if (f.hasFileExtension ("scl;kbm;tun"))
         {

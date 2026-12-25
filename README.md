@@ -10,7 +10,7 @@
 | **SFZ** | `<control> <global> <master> <group> <region>`、`#define` / `#include`、`default_path`、音名表記（`c#4` など）。主なオペコード：`sample lokey hikey key pitch_keycenter lovel hivel tune transpose pitch_keytrack volume amplitude pan offset end loop_mode loop_start loop_end ampeg_* trigger=release group off_by`。WAV / AIFF / FLAC / Ogg を読み込み、WAV に埋め込まれたループ点も使います |
 | **ADSR** | Attack / Decay / Sustain / Release のつまみ。「Use envelope from file」をオンにすると SF2/SFZ ファイルに書かれたエンベロープを使います |
 | **微分音** | **.scl**（Scala：セント値・比率の両方）、**.kbm**（キーボードマッピング）、**.tun**（AnaMark：`[Tuning]` と `[Exact Tuning]`）。全 128 キーそれぞれに任意の周波数を割り当てられます |
-| **ライブラリブラウザ** | 「Choose Folder...」でフォルダを選ぶと、サブフォルダまで含めた SF2 / SFZ を一覧表示します。クリックするか、↑↓キーで選ぶだけで読み込みます（読み込みは裏で行うので、キーを押しっぱなしにしても固まりません）。検索欄で、ファイル名と、フォルダ内のすべての SF2 に入っている音色名をまとめて検索（スペース区切りで複数語。「msgs flute」のようにファイル名と音色名の組み合わせも可）、「< Prev / Next >」で前後のファイルへ移動、下の PRESETS で SF2 内のプリセットを選択。フォルダやファイルはウィンドウにドラッグ＆ドロップでも開けます |
+| **ライブラリブラウザ** | 「Choose Folder...」でフォルダを選ぶと（一度選べばずっと記憶し、新しく挿した時も、どのプロジェクトでも最初から開きます）、サブフォルダまで含めた SF2 / SFZ を一覧表示します。クリックするか、↑↓キーで選ぶだけで読み込みます（読み込みは裏で行うので、キーを押しっぱなしにしても固まりません）。検索欄で、ファイル名と、フォルダ内のすべての SF2 に入っている音色名をまとめて検索（スペース区切りで複数語。「msgs flute」のようにファイル名と音色名の組み合わせも可）、「< Prev / Next >」で前後のファイルへ移動、下の PRESETS で SF2 内のプリセットを選択。フォルダやファイルはウィンドウにドラッグ＆ドロップでも開けます |
 | **元に戻す** | Ctrl+Z（または「Undo」）で直前の操作を取り消し、Ctrl+Y / Ctrl+Shift+Z（「Redo」）でやり直します。音色の選択、つまみ、レイヤー、プリセットの保存・上書き・削除、★、RND、音律の変更が対象で、100 回前まで戻れます |
 | **試し聴き** | 一覧・PRESETS・SINGLE PRESETS・LAYER PRESETS を押すたびに、読み込み後に C4 を短く鳴らします（「Preview sound on click」でオン／オフ） |
 | **ランダム** | 一覧の下の「Random」は、フォルダ内のすべてのファイルのすべての音色から 1 つをランダムに選びます。ファイル名の右の「RND」を押すと、そのファイルを Random から除外できます（もう一度押すと戻ります。設定はすべてのプロジェクトで共通）。検索や「Favorites only」で絞っていれば、その中から選びます。PRESETS の「Random」は、今のファイルの中だけで選びます |

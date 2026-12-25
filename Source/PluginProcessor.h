@@ -106,6 +106,7 @@ public:
     bool statusIsError() const { return statusError; }
 
     // ---- library browser ----
+    void chooseBrowseFolder (const juce::File& folder) { settings->setLibraryFolder (folder); setBrowseFolder (folder); }   // the user's choice: remembered everywhere
     void setBrowseFolder (const juce::File& folder);
     void rescanBrowseFolder() { setBrowseFolder (browseFolder); }
     juce::File getBrowseFolder() const { return browseFolder; }

@@ -87,6 +87,7 @@ SFTunePlayerProcessor::SFTunePlayerProcessor()
 SFTunePlayerProcessor::~SFTunePlayerProcessor()
 {
     alive->store (false);
+    ++scanRequestId;                        // stops a scan that is still running
     for (auto* prm : getParameters()) prm->removeListener (this);
     stopTimer();
 }
@@ -918,11 +919,20 @@ void SFTunePlayerProcessor::setStateInformation (const void* data, int sizeInByt
     auto xml = getXmlFromBinary (data, sizeInBytes);
     if (xml == nullptr || ! xml->hasTagName (apvts.state.getType())) return;
     auto state = juce::ValueTree::fromXml (*xml);
-    const juce::File bf (state.getProperty ("browseFolder").toString());
-    if (bf.isDirectory()) setBrowseFolder (bf);
+    // The folder chosen last is used in every project; the project's own one only if there is none (or it is gone).
+    const juce::File saved (state.getProperty ("browseFolder").toString());
+    if (saved.isDirectory() && settings->getLibraryFolder() == juce::File()) settings->setLibraryFolder (saved);    // from before it was remembered
+    const auto remembered = settings->getLibraryFolder();
+    const auto folder = remembered.isDirectory() ? remembered : saved;
+    if (folder.isDirectory() && folder != browseFolder) setBrowseFolder (folder);
     applyState (state, true, false);
 }
 
-juce::AudioProcessorEditor* SFTunePlayerProcessor::createEditor() { return new SFTunePlayerEditor (*this); }
+juce::AudioProcessorEditor* SFTunePlayerProcessor::createEditor()
+{
+    // a new instance starts with the folder chosen last (only now: hosts also create instances just to scan the plug-in)
+    if (const auto remembered = settings->getLibraryFolder(); ! browseFolder.isDirectory() && remembered.isDirectory()) setBrowseFolder (remembered);
+    return new SFTunePlayerEditor (*this);
+}
 
 juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter() { return new SFTunePlayerProcessor(); }
