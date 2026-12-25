@@ -74,8 +74,8 @@ juce::AudioProcessorValueTreeState::ParameterLayout SFTunePlayerProcessor::creat
     p.push_back (std::make_unique<AudioParameterFloat> (ParameterID { ID::a4, 1 }, "A4 Frequency", NormalisableRange<float> (380.0f, 500.0f, 0.1f), 440.0f,
                      AudioParameterFloatAttributes().withLabel ("Hz").withStringFromValueFunction ([] (float v, int) { return String (v, 1) + " Hz"; })));
     p.push_back (std::make_unique<AudioParameterBool>  (ParameterID { ID::a4Link, 1 }, "Lock A4 Across Players", false));
-    p.push_back (std::make_unique<AudioParameterFloat> (ParameterID { ID::detune, 1 }, "Detune", NormalisableRange<float> (-100.0f, 100.0f, 0.1f), 0.0f,
-                     AudioParameterFloatAttributes().withLabel ("cents").withStringFromValueFunction ([] (float v, int) { return (v > 0.0f ? "+" : "") + String (v, 1) + " c"; })));
+    p.push_back (std::make_unique<AudioParameterFloat> (ParameterID { ID::detune, 1 }, "Detune", NormalisableRange<float> (-100.0f, 100.0f, 1.0f), 0.0f,
+                     AudioParameterFloatAttributes().withLabel ("cents").withStringFromValueFunction ([] (float v, int) { return (v > 0.0f ? "+" : "") + String (roundToInt (v)) + " c"; })));
 
     // ---- arpeggiator ----
     StringArray rateNames;

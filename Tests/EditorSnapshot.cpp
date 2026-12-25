@@ -627,8 +627,8 @@ int main (int argc, char** argv)
                 ok (is (val (P (a), "a4"), 432) && is (get ("a4"), 432) && is (val (P (other), "a4"), 440), "moving one moves all");
                 std::thread ([&] { auto* prm = P (a)->apvts.getParameter ("a4"); prm->setValueNotifyingHost (prm->convertTo0to1 (435)); }).join();
                 pump (300); ok (is (val (P (b), "a4"), 435), "automation moves all, too");
-                put (P (a), "detune", 12.5f); pump (50);
-                ok (is (val (P (a), "detune"), 12.5f) && is (val (P (b), "detune"), 0), "detune stays with its player");
+                put (P (a), "detune", 12.4f); pump (50);
+                ok (is (val (P (a), "detune"), 12.0f) && is (val (P (b), "detune"), 0), "detune: whole cents, stays with its player");
 
                 put (P (b), "gain", -3); pump (800); put (P (a), "a4", 443); pump (50);
                 P (b)->undo(); pump (50);
@@ -644,9 +644,9 @@ int main (int argc, char** argv)
                 juce::MemoryBlock state; P (a)->getStateInformation (state);
                 put (P (a), "a4", 444); pump (50);
                 auto copy = player (projectA); P (copy)->setStateInformation (state.getData(), (int) state.getSize()); pump (250);
-                ok (is (val (P (copy), "a4"), 444) && is (val (P (a), "a4"), 444) && is (val (P (copy), "detune"), 12.5f), "a pasted copy joins instead of moving the others");
+                ok (is (val (P (copy), "a4"), 444) && is (val (P (a), "a4"), 444) && is (val (P (copy), "detune"), 12.0f), "a pasted copy joins instead of moving the others");
                 auto reopened = player (projectB); P (reopened)->setStateInformation (state.getData(), (int) state.getSize()); pump (250);
-                ok (P (reopened)->isA4Linked() && is (val (P (reopened), "a4"), 441) && is (val (P (reopened), "detune"), 12.5f) && is (val (P (other), "a4"), 440), "the project keeps A4, lock and detune");
+                ok (P (reopened)->isA4Linked() && is (val (P (reopened), "a4"), 441) && is (val (P (reopened), "detune"), 12.0f) && is (val (P (other), "a4"), 440), "the project keeps A4, lock and detune");
 
                 set ("detune", -7); sp->saveQuickPreset (100);
                 ok (! sp->settings->getSlotXml (100).contains ("a4") && ! sp->settings->getSlotXml (100).contains ("detune"), "presets do not contain A4 and detune");
