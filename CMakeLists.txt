@@ -58,6 +58,7 @@ target_sources(SFTunePlayer PRIVATE
     Source/SF2Loader.cpp
     Source/SFZLoader.cpp
     Source/Tuning.cpp
+    Source/TuningLink.cpp
     Source/UpdateChecker.cpp)
 
 target_compile_definitions(SFTunePlayer PUBLIC
@@ -78,6 +79,7 @@ target_link_libraries(SFTunePlayer
     PRIVATE
         juce::juce_audio_utils
         juce::juce_audio_formats
+        juce_vst3_headers
     PUBLIC
         juce::juce_recommended_config_flags
         juce::juce_recommended_lto_flags

@@ -271,13 +271,15 @@ private:
     std::unique_ptr<juce::ParameterAttachment> octaveAttachment;
     juce::Label soundLabel, tuningLabel, statusLabel, noteInfoLabel;
 
-    Knob attack, decay, sustain, release, gain, bend, baseNote, baseFreq;
+    Knob attack, decay, sustain, release, gain, bend, baseNote, baseFreq, a4, detune;
+    juce::ToggleButton a4LinkToggle { "Lock A4 (all players)" };
+    std::unique_ptr<juce::ParameterAttachment> a4LinkAttachment;
     Knob voices, glide;
     juce::ComboBox glideModeBox, glideCurveBox;
     juce::Label glideModeLabel, glideCurveLabel;
     juce::ToggleButton fileEnvToggle { "Use envelope from file" };
-    juce::ToggleButton perOctaveToggle { "Time per octave" }, envLockToggle { "Lock" }, arpLockToggle { "Lock" };
-    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> fileEnvAttachment, perOctaveAttachment, envLockAttachment, arpLockAttachment;
+    juce::ToggleButton perOctaveToggle { "Time per octave" }, envLockToggle { "Lock" }, arpLockToggle { "Lock" }, voicesLockToggle { "Lock voices" };
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> fileEnvAttachment, perOctaveAttachment, envLockAttachment, arpLockAttachment, voicesLockAttachment;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> glideModeAttachment, glideCurveAttachment;
 
     // arpeggiator
@@ -300,7 +302,7 @@ private:
     juce::Rectangle<int> slotRows[2];               // single presets, layer presets
     int lastUiCounter = -1;
     std::atomic<int> lastNote { -1 };
-    int shownNote = -2, shownOctave = 0;
+    int shownNote = -2, shownOctave = 0; double shownOffset = 0.0;
     bool dragHover = false;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (SFTunePlayerEditor)

@@ -406,6 +406,19 @@ SFTunePlayerEditor::SFTunePlayerEditor (SFTunePlayerProcessor& p)
     setupKnob (bend,    "bendRange", "Bend Range");
     setupKnob (baseNote, "baseNote", "Scale Base Key");
     setupKnob (baseFreq, "baseFreq", "Base Freq (Hz)");
+    setupKnob (a4,      "a4",      "A4 (Hz)");
+    setupKnob (detune,  "detune",  "Detune");
+    a4.slider.setTooltip ("Reference pitch, normally A = 440 Hz. Presets do not change it.");
+    detune.slider.setTooltip ("In cents, for this player only. Presets do not change it.");
+    addAndMakeVisible (a4LinkToggle);
+    a4LinkToggle.setColour (juce::ToggleButton::textColourId, Colours::text);
+    a4LinkToggle.setColour (juce::ToggleButton::tickColourId, Colours::accent2);
+    a4LinkToggle.setTooltip ("Locks A4 of all SF Tune Players in this project together: moving one moves all. Switching it off frees only this player.");
+    a4LinkToggle.setClickingTogglesState (false);
+    a4LinkToggle.onClick = [this] { proc.setA4Link (! proc.isA4Linked()); };
+    a4LinkAttachment = std::make_unique<juce::ParameterAttachment> (*proc.apvts.getParameter ("a4Link"), [this] (float v)
+                                                                    { a4LinkToggle.setToggleState (v > 0.5f, juce::dontSendNotification); });
+    a4LinkAttachment->sendInitialUpdate();
     setupKnob (voices,  "voices",  "Max Voices");
     setupKnob (glide,   "glideTime", "Glide");
     glide.slider.setColour (juce::Slider::rotarySliderFillColourId, Colours::accent2);
@@ -425,7 +438,7 @@ SFTunePlayerEditor::SFTunePlayerEditor (SFTunePlayerProcessor& p)
     glideModeLabel.setText ("Glide when", juce::dontSendNotification);
     glideCurveLabel.setText ("Curve", juce::dontSendNotification);
 
-    for (auto* t : { &fileEnvToggle, &perOctaveToggle, &envLockToggle, &arpLockToggle })
+    for (auto* t : { &fileEnvToggle, &perOctaveToggle, &envLockToggle, &arpLockToggle, &voicesLockToggle })
     {
         addAndMakeVisible (*t);
         t->setColour (juce::ToggleButton::textColourId, Colours::text);
@@ -434,8 +447,10 @@ SFTunePlayerEditor::SFTunePlayerEditor (SFTunePlayerProcessor& p)
     fileEnvAttachment   = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (proc.apvts, "useFileEnv", fileEnvToggle);
     envLockAttachment   = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (proc.apvts, "envLock", envLockToggle);
     arpLockAttachment   = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (proc.apvts, "arpLock", arpLockToggle);
-    for (auto* t : { &envLockToggle, &arpLockToggle }) t->setColour (juce::ToggleButton::tickColourId, Colours::accent2);
+    for (auto* t : { &envLockToggle, &arpLockToggle, &voicesLockToggle }) t->setColour (juce::ToggleButton::tickColourId, Colours::accent2);
     arpLockToggle.setTooltip ("While on, choosing a preset leaves the arpeggiator as it is. Everything in this panel still works.");
+    voicesLockAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (proc.apvts, "voicesLock", voicesLockToggle);
+    voicesLockToggle.setTooltip ("While on, choosing a single or layer preset leaves Max Voices as it is. The knob still works.");
     envLockToggle.setTooltip ("While on, choosing a single or layer preset leaves the envelope as it is. The knobs still work.");
     perOctaveAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (proc.apvts, "glidePerOctave", perOctaveToggle);
     fileEnvToggle.onStateChange = [this]
@@ -1503,7 +1518,11 @@ void SFTunePlayerEditor::refreshFromProcessor()
     showMessage (proc.getStatus(), proc.statusIsError());
 
     const bool scl = proc.tuningUsesBaseNote();
-    for (auto* k : { &baseNote, &baseFreq }) { k->slider.setEnabled (scl); k->slider.setAlpha (scl ? 1.0f : 0.4f); }
+    if (scl != baseNote.slider.isVisible())         // these two only mean something for a .scl
+    {
+        for (auto* k : { &baseNote, &baseFreq }) { k->slider.setVisible (scl); k->label.setVisible (scl); }
+        resized();
+    }
     shownNote = -2;
     fileEnvToggle.onStateChange();
 }
@@ -1568,13 +1587,15 @@ void SFTunePlayerEditor::timerCallback()
 
     const int n = lastNote.load();
     const int oct = proc.getOctave();
-    if (n != shownNote || oct != shownOctave)
+    const double offset = proc.getPitchOffset();
+    if (n != shownNote || oct != shownOctave || std::abs (offset - shownOffset) > 1.0e-6)
     {
         shownNote = n;
         shownOctave = oct;
+        shownOffset = offset;
         if (n >= 0)
         {
-            const double f = proc.getKeyFrequency (n);
+            const double f = proc.getKeyFrequency (n) * std::exp2 (offset / 12.0);
             juce::String s = juce::MidiMessage::getMidiNoteName (n, true, true, 4) + " (" + juce::String (n) + ")  ";
             if (f > 0.0)
             {
@@ -1608,7 +1629,7 @@ void SFTunePlayerEditor::paint (juce::Graphics& g)
         g.fillRoundedRectangle (band.withWidth (3.0f), 1.5f);
     }
     drawPanel (g, envPanel, proc.getNumLayers() > 1 ? "AMP ENVELOPE  (all layers)" : "AMP ENVELOPE");
-    drawPanel (g, playPanel, proc.getNumLayers() > 1 ? "PLAY MODE / PORTAMENTO  (all layers)" : "PLAY MODE / PORTAMENTO");
+    drawPanel (g, playPanel, proc.getNumLayers() > 1 ? "PLAY MODE  (all layers)" : "PLAY MODE");
     drawPanel (g, arpPanel, "ARPEGGIATOR");
     drawPanel (g, outPanel, "OUTPUT / TUNING");
 
@@ -1787,7 +1808,7 @@ void SFTunePlayerEditor::resized()
     }
     {
         auto r = playPanel.reduced (10, 8);
-        r.removeFromTop (20);
+        voicesLockToggle.setBounds (r.removeFromTop (20).removeFromRight (106));
         auto knobs = r.removeFromLeft (r.getWidth() * 48 / 100);
         place (knobs, { &voices, &glide });
         r.removeFromLeft (8);
@@ -1823,7 +1844,8 @@ void SFTunePlayerEditor::resized()
     }
     {
         auto r = outPanel.reduced (10, 8);
-        r.removeFromTop (20);
-        place (r, { &gain, &bend, &baseNote, &baseFreq });
+        a4LinkToggle.setBounds (r.removeFromTop (20).removeFromRight (160));
+        if (baseNote.slider.isVisible()) place (r, { &gain, &bend, &a4, &detune, &baseNote, &baseFreq });
+        else                             place (r, { &gain, &bend, &a4, &detune });
     }
 }

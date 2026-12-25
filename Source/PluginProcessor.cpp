@@ -11,7 +11,8 @@ namespace ID
                               voices = "voices", glideTime = "glideTime", glideMode = "glideMode",
                               glideCurve = "glideCurve", glidePerOctave = "glidePerOctave", octave = "octave",
                               arpOn = "arpOn", arpMode = "arpMode", arpRate = "arpRate", arpLength = "arpLength", arpOctaves = "arpOctaves",
-                              envLock = "envLock", arpLock = "arpLock";
+                              envLock = "envLock", arpLock = "arpLock", voicesLock = "voicesLock",
+                              a4 = "a4", a4Link = "a4Link", detune = "detune";
 
     // Everything a layer has for itself. Shared by all layers: the tuning (baseNote, baseFreq), the envelope and
     // the play mode / portamento, so that layered sounds behave like one instrument.
@@ -19,9 +20,11 @@ namespace ID
     // v1.7.0 / v1.7.1 stored these for every layer, too
     static const juce::StringArray onceStoredPerLayer { useFileEnv, attack, decay, sustain, release,
                                                         voices, glideTime, glideMode, glideCurve, glidePerOctave };
-    // Presets leave these alone while the lock next to them (envLock, arpLock) is on.
+    // Presets leave these alone while the lock next to them (envLock, arpLock, voicesLock) is on.
     static const juce::StringArray envelope { useFileEnv, attack, decay, sustain, release };
     static const juce::StringArray arpeggiator { arpOn, arpMode, arpRate, arpLength, arpOctaves };
+    // Belong to the project and the player, never to a preset.
+    static const juce::StringArray notInPresets { a4, a4Link, detune };
     static const juce::Identifier layersTree ("LAYERS"), layerTree ("LAYER");
 }
 
@@ -65,7 +68,14 @@ juce::AudioProcessorValueTreeState::ParameterLayout SFTunePlayerProcessor::creat
                      AudioParameterIntAttributes().withStringFromValueFunction ([] (int v, int) { return (v > 0 ? "+" : "") + String (v); })));
 
     p.push_back (std::make_unique<AudioParameterBool> (ParameterID { ID::envLock, 1 }, "Lock Envelope", false));
+    p.push_back (std::make_unique<AudioParameterBool> (ParameterID { ID::voicesLock, 1 }, "Lock Max Voices", false));
     p.push_back (std::make_unique<AudioParameterBool> (ParameterID { ID::arpLock, 1 }, "Lock Arpeggiator", false));
+
+    p.push_back (std::make_unique<AudioParameterFloat> (ParameterID { ID::a4, 1 }, "A4 Frequency", NormalisableRange<float> (380.0f, 500.0f, 0.1f), 440.0f,
+                     AudioParameterFloatAttributes().withLabel ("Hz").withStringFromValueFunction ([] (float v, int) { return String (v, 1) + " Hz"; })));
+    p.push_back (std::make_unique<AudioParameterBool>  (ParameterID { ID::a4Link, 1 }, "Lock A4 Across Players", false));
+    p.push_back (std::make_unique<AudioParameterFloat> (ParameterID { ID::detune, 1 }, "Detune", NormalisableRange<float> (-100.0f, 100.0f, 0.1f), 0.0f,
+                     AudioParameterFloatAttributes().withLabel ("cents").withStringFromValueFunction ([] (float v, int) { return (v > 0.0f ? "+" : "") + String (v, 1) + " c"; })));
 
     // ---- arpeggiator ----
     StringArray rateNames;
@@ -85,6 +95,8 @@ SFTunePlayerProcessor::SFTunePlayerProcessor()
       apvts (*this, nullptr, "PARAMS", createLayout())
 {
     for (auto& l : layers) l = std::make_unique<Layer>();
+    a4Index = apvts.getParameter (ID::a4)->getParameterIndex();
+    instances->all.push_back (this);
     for (auto* prm : getParameters()) prm->addListener (this);
     startTimerHz (10);
 }
@@ -94,6 +106,7 @@ SFTunePlayerProcessor::~SFTunePlayerProcessor()
     alive->store (false);
     ++scanRequestId;                        // stops a scan that is still running
     for (auto* prm : getParameters()) prm->removeListener (this);
+    instances->all.erase (std::remove (instances->all.begin(), instances->all.end(), this), instances->all.end());
     stopTimer();
 }
 
@@ -123,6 +136,8 @@ static EngineParams toEngineParams (Getter&& value)
     p.sustain = value (ID::sustain);
     p.release = value (ID::release);
     p.gainDb  = value (ID::gain);
+    p.tuneSemis   = 12.0f * std::log2 (value (ID::a4) / 440.0f);
+    p.detuneSemis = value (ID::detune) / 100.0f;
     p.bendRangeSemis = value (ID::bendRange);
     p.octave    = juce::roundToInt (value (ID::octave));
     p.maxPoly   = juce::jlimit (1, 32, (int) value (ID::voices));
@@ -564,7 +579,11 @@ void SFTunePlayerProcessor::parameterGestureChanged (int index, bool starting)
     if (! juce::MessageManager::existsAndIsCurrentThread()) return;
     // turning the mouse wheel is a row of tiny gestures: one step for all of them
     const auto now = juce::Time::getMillisecondCounter();
-    if (starting && ! (index == lastGestureParam && now - lastGestureTime < 700)) addUndoStep();
+    if (starting && ! (index == lastGestureParam && now - lastGestureTime < 700))
+    {
+        addUndoStep();
+        if (index == a4Index && ! undoStack.empty()) undoStack.back().movesA4 = true;
+    }
     lastGestureParam = index;
     lastGestureTime = now;
 }
@@ -573,13 +592,22 @@ void SFTunePlayerProcessor::stepHistory (std::vector<Step>& from, std::vector<St
 {
     lastGestureParam = -1;
     const auto now = createState (true).toXmlString();
+    const auto nowTree = juce::ValueTree::fromXml (now);
+    for (auto& step : from)                 // A4 may have been moved from another instance since
+    {
+        if (step.movesA4) continue;
+        auto t = juce::ValueTree::fromXml (step.state);
+        for (auto& id : { ID::a4, ID::a4Link })
+            t.getChildWithProperty ("id", id).setProperty ("value", nowTree.getChildWithProperty ("id", id).getProperty ("value"), nullptr);
+        step.state = t.toXmlString();
+    }
     if (! isAnyLayerLoading())
         while (! from.empty() && from.back().settings.empty() && from.back().state == now) from.pop_back();      // steps that changed nothing
     if (from.empty()) { status = juce::String ("Nothing to ") + juce::String (name).toLowerCase(); statusError = false; ++uiChangeCounter; return; }
 
     const auto target = from.back();
     from.pop_back();
-    Step back { now, {} };
+    Step back { now, {}, target.movesA4 };
     for (auto& c : target.settings) back.settings.push_back ({ c.key, c.value, c.expected });
     to.push_back (std::move (back));
 
@@ -593,6 +621,7 @@ void SFTunePlayerProcessor::stepHistory (std::vector<Step>& from, std::vector<St
     const auto before = juce::ValueTree::fromXml (now), after = juce::ValueTree::fromXml (target.state);
     settings->apply (target.settings);
     if (now != target.state || isAnyLayerLoading()) applyState (after, false, sounds (before) != sounds (after), true);
+    if (target.movesA4 && isA4Linked()) shareA4();
     if (! statusError) status = name;
     ++uiChangeCounter;
 }
@@ -602,7 +631,9 @@ void SFTunePlayerProcessor::saveQuickPreset (int slot)
     if (slot < 0) return;
     const bool layered = GlobalSettings::isLayerSlot (slot);
     const auto name = layered ? describeAllLayers() : describeCurrentSound();
-    if (auto xml = createState (layered).createXml())
+    auto state = createState (layered);
+    for (auto& id : ID::notInPresets) state.removeChild (state.getChildWithProperty ("id", id), nullptr);
+    if (auto xml = state.createXml())
         settings->setSlot (slot, name, xml->toString (juce::XmlElement::TextFormat().singleLine()));
     status = juce::String (layered ? "Saved layer preset: " : "Saved single preset: ") + name;
     statusError = false;
@@ -627,8 +658,10 @@ void SFTunePlayerProcessor::recallQuickPreset (int slot)
         ++uiChangeCounter;
         return;
     }
-    juce::StringArray keep { ID::envLock, ID::arpLock };
+    juce::StringArray keep { ID::envLock, ID::arpLock, ID::voicesLock };
+    keep.addArray (ID::notInPresets);
     if (apvts.getRawParameterValue (ID::envLock)->load() > 0.5f) keep.addArray (ID::envelope);
+    if (apvts.getRawParameterValue (ID::voicesLock)->load() > 0.5f) keep.add (ID::voices);
     const bool hasArpeggiator = state.getChildWithProperty ("id", ID::arpOn).isValid();        // not in presets from before v1.9.0
     if (! hasArpeggiator || apvts.getRawParameterValue (ID::arpLock)->load() > 0.5f) keep.addArray (ID::arpeggiator);
     for (auto& id : keep)
@@ -725,7 +758,11 @@ void SFTunePlayerProcessor::applyState (const juce::ValueTree& stateIn, bool syn
         l.params = makeParams (l.values);
     }
     if (state.getType() == apvts.state.getType())
+    {
+        applyingState = true;               // half of a state must not reach the linked instances
         apvts.replaceState (state);         // = the active layer's values
+        applyingState = false;
+    }
     setAudioActive (active);
 
     bool anySound = false;
@@ -927,8 +964,77 @@ double SFTunePlayerProcessor::getKeyFrequency (int key) const
     return juce::isPositiveAndBelow (key, 128) ? tuning.freq[(size_t) key] : 0.0;
 }
 
+// ---------------------------------------------------------------------------
+double SFTunePlayerProcessor::getPitchOffset() const
+{
+    const auto p = readParams();
+    return p.tuneSemis + p.detuneSemis;
+}
+
+void SFTunePlayerProcessor::setParameter (const juce::String& id, float value)
+{
+    auto* prm = apvts.getParameter (id);
+    const float v = prm->convertTo0to1 (value);
+    if (std::abs (v - prm->getValue()) > 1.0e-6f) prm->setValueNotifyingHost (v);
+}
+
+std::vector<SFTunePlayerProcessor*> SFTunePlayerProcessor::linkedInstances()
+{
+    std::vector<SFTunePlayerProcessor*> found;
+    auto* project = findProject();
+    for (auto* other : instances->all) if (other != this && other->isA4Linked() && other->findProject() == project) found.push_back (other);
+    return found;
+}
+
+// Asks the parameter itself: while it notifies its listeners, getRawParameterValue() can still be the old value.
+float SFTunePlayerProcessor::getA4() const
+{
+    auto* prm = apvts.getParameter (ID::a4);
+    return prm->convertFrom0to1 (prm->getValue());
+}
+
+void SFTunePlayerProcessor::shareA4()
+{
+    if (instances->updating) return;
+    const juce::ScopedValueSetter<bool> busy (instances->updating, true);
+    for (auto* other : linkedInstances()) other->setParameter (ID::a4, getA4());
+}
+
+void SFTunePlayerProcessor::joinLinkedInstances()
+{
+    const auto others = linkedInstances();
+    if (others.empty() || instances->updating) return;
+    const juce::ScopedValueSetter<bool> busy (instances->updating, true);
+    if (settled || isA4Linked()) setParameter (ID::a4, others.front()->getA4());
+}
+
+void SFTunePlayerProcessor::setA4Link (bool on)
+{
+    addUndoStep();
+    undoStack.back().movesA4 = true;
+    setParameter (ID::a4Link, on ? 1.0f : 0.0f);
+    if (! on) return;
+    auto* project = findProject();
+    for (auto* other : instances->all) if (other != this && other->findProject() == project) other->setParameter (ID::a4Link, 1.0f);
+    shareA4();
+}
+
+void SFTunePlayerProcessor::parameterValueChanged (int index, float)
+{
+    if (index != a4Index || applyingState || ! isA4Linked()) return;
+    if (juce::MessageManager::existsAndIsCurrentThread()) shareA4();
+    else a4Moved = true;                    // automation: the timer passes it on
+}
+
 void SFTunePlayerProcessor::timerCallback()
 {
+    if (! settled)                          // newly inserted into a project whose players are locked together
+    {
+        settled = true;
+        if (! linkedInstances().empty()) { setParameter (ID::a4Link, 1.0f); joinLinkedInstances(); }
+    }
+    if (a4Moved.exchange (false) && isA4Linked()) shareA4();
+
     // Base note / frequency only matter for .scl without .kbm; recompute on the message thread.
     const int bn = (int) apvts.getRawParameterValue (ID::baseNote)->load();
     const double bf = apvts.getRawParameterValue (ID::baseFreq)->load();
@@ -959,6 +1065,9 @@ void SFTunePlayerProcessor::setStateInformation (const void* data, int sizeInByt
     const auto folder = remembered.isDirectory() ? remembered : saved;
     if (folder.isDirectory() && folder != browseFolder) setBrowseFolder (folder);
     applyState (state, true, false);
+    if (! settled) joinLinkedInstances();   // opened with a project, copied or pasted
+    else if (isA4Linked()) a4Moved = true;  // the host's own undo
+    settled = true;
 }
 
 juce::AudioProcessorEditor* SFTunePlayerProcessor::createEditor()

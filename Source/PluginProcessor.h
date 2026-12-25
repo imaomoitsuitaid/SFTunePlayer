@@ -3,6 +3,7 @@
 #include "Arpeggiator.h"
 #include "SynthEngine.h"
 #include "GlobalSettings.h"
+#include "TuningLink.h"
 #include <functional>
 #include <map>
 
@@ -132,6 +133,14 @@ public:
     bool tuningUsesBaseNote() const { return tuningKind == TuningKind::scala; }
     double getKeyFrequency (int key) const;     // from the tuning, without the octave setting
     int getOctave() const;
+
+    // ---- A4 and detune (kept with the project; presets neither store nor change them) ----
+    // Instances of one project with the A4 lock on always have the same A4.
+    void setA4Link (bool on);                   // on: locks every instance of the project to this one's A4; off: only this one
+    bool isA4Linked() const { return apvts.getRawParameterValue ("a4Link")->load() > 0.5f; }
+    double getPitchOffset() const;              // of both together, in semitones
+    juce::VST3ClientExtensions* getVST3ClientExtensions() override { return &hostProject; }
+    std::function<void*()> findProject = [this] { return hostProject.get(); };      // replaced in tests
     ArpParams readArpParams() const;
 
     juce::AudioProcessorValueTreeState apvts;
@@ -150,6 +159,17 @@ private:
     bool wasPlaying = false, stopNotes = false;     // audio thread only
     std::atomic<bool> stopRequested { false };
     std::atomic<int> arpOctaveKeys { 12 };
+    HostProject hostProject;
+    juce::SharedResourcePointer<InstanceList> instances;
+    std::vector<SFTunePlayerProcessor*> linkedInstances();      // the others in this project with the lock on
+    void setParameter (const juce::String& id, float value);
+    float getA4() const;
+    void shareA4();
+    void joinLinkedInstances();
+    std::atomic<bool> a4Moved { false }, applyingState { false };
+    bool settled = false;                                       // had its first state, or is a fresh instance that has looked for others
+    int a4Index = -1;
+
     juce::CriticalSection engineLock;   // audio thread only ever try-locks
 
     struct Layer
@@ -209,10 +229,11 @@ private:
     {
         juce::String state;                             // to go back to
         std::vector<GlobalSettings::Change> settings;   // to put back
+        bool movesA4 = false;                           // A4 is shared with other instances: only its own steps bring it back
     };
     void pushUndoStep (Step);
     void stepHistory (std::vector<Step>& from, std::vector<Step>& to, const char* name);
-    void parameterValueChanged (int, float) override {}
+    void parameterValueChanged (int index, float) override;
     void parameterGestureChanged (int index, bool starting) override;
     std::vector<Step> undoStack, redoStack;
     int lastGestureParam = -1;

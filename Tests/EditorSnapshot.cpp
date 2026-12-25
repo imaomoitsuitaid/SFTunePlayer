@@ -1,8 +1,8 @@
-#include <set>
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <cstdio>
 #include <functional>
 #include <set>
+#include <thread>
 #include "../Source/PluginProcessor.h"
 juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter();
 int main (int argc, char** argv)
@@ -596,8 +596,65 @@ int main (int argc, char** argv)
                 ok (get ("envLock") > 0.5f && std::abs (get ("attack") - 0.5f) < 0.01f, "the project keeps the lock and the envelope");
                 sp->recallQuickPreset (101); settle();
                 ok (get ("envLock") > 0.5f, "a preset saved unlocked does not open the lock");
-                set ("envLock", 0); env (0.005f, 0.01f, 1, 0.01f, 0); set ("voices", 8);
+                set ("envLock", 0); set ("voices", 9); set ("voicesLock", 1); kept = true;
+                for (int slot : { 101, 103, 100 }) { if (slot == 100) while (sp->getNumLayers() > 1) sp->removeLayer (1); sp->recallQuickPreset (slot); settle(); kept = kept && juce::roundToInt (get ("voices")) == 9 && std::abs (get ("sustain") - 0.3f) < 0.01f && get ("voicesLock") > 0.5f; }
+                ok (kept, "voices lock: presets change everything but Max Voices");
+                sp->getStateInformation (locked); set ("voicesLock", 0); sp->recallQuickPreset (100); settle();
+                ok (juce::roundToInt (get ("voices")) == 5, "unlocked: presets bring their Max Voices");
+                sp->setStateInformation (locked.getData(), (int) locked.getSize()); settle();
+                ok (juce::roundToInt (get ("voices")) == 9 && get ("voicesLock") > 0.5f, "the project keeps the voices lock");
+                set ("voicesLock", 0); env (0.005f, 0.01f, 1, 0.01f, 0); set ("voices", 8);
                 for (int slot : { 100, 101, 103 }) sp->settings->clearSlot (slot);
+            }
+
+            // A4 shared by locked instances of one project; detune for each player
+            {
+                int projectA = 0, projectB = 0;
+                sp->findProject = [&] { return (void*) &projectA; };
+                auto player = [&] (int& project) { std::unique_ptr<juce::AudioProcessor> q (createPluginFilter()); dynamic_cast<SFTunePlayerProcessor*> (q.get())->findProject = [&project] { return (void*) &project; }; return q; };
+                auto P = [] (std::unique_ptr<juce::AudioProcessor>& q) { return dynamic_cast<SFTunePlayerProcessor*> (q.get()); };
+                auto val = [] (SFTunePlayerProcessor* q, const char* id) { return q->apvts.getRawParameterValue (id)->load(); };
+                auto put = [] (SFTunePlayerProcessor* q, const char* id, float v) { auto* prm = q->apvts.getParameter (id); prm->beginChangeGesture(); prm->setValueNotifyingHost (prm->convertTo0to1 (v)); prm->endChangeGesture(); };
+                auto is = [] (float a, float b) { return std::abs (a - b) < 0.05f; };
+                auto a = player (projectA), b = player (projectA), other = player (projectB);
+                pump (250);
+                put (P (a), "a4", 442);
+                ok (is (val (P (a), "a4"), 442) && is (val (P (b), "a4"), 440), "A4 unlocked: each player for itself");
+                P (a)->setA4Link (true); pump (50);
+                ok (P (b)->isA4Linked() && sp->isA4Linked() && is (val (P (b), "a4"), 442) && is (get ("a4"), 442) && ! P (other)->isA4Linked() && is (val (P (other), "a4"), 440),
+                    "A4 locked: every player of the project takes it over, another project does not");
+                put (P (b), "a4", 432); pump (50);
+                ok (is (val (P (a), "a4"), 432) && is (get ("a4"), 432) && is (val (P (other), "a4"), 440), "moving one moves all");
+                std::thread ([&] { auto* prm = P (a)->apvts.getParameter ("a4"); prm->setValueNotifyingHost (prm->convertTo0to1 (435)); }).join();
+                pump (300); ok (is (val (P (b), "a4"), 435), "automation moves all, too");
+                put (P (a), "detune", 12.5f); pump (50);
+                ok (is (val (P (a), "detune"), 12.5f) && is (val (P (b), "detune"), 0), "detune stays with its player");
+
+                put (P (b), "gain", -3); pump (800); put (P (a), "a4", 443); pump (50);
+                P (b)->undo(); pump (50);
+                ok (is (val (P (b), "gain"), 0) && is (val (P (b), "a4"), 443) && is (val (P (a), "a4"), 443), "undo in one player does not pull A4 back");
+                P (a)->undo(); pump (50);
+                ok (is (val (P (a), "a4"), 435) && is (val (P (b), "a4"), 435), "undo of an A4 move moves all back");
+                P (a)->redo(); pump (50); ok (is (val (P (b), "a4"), 443), "... and redo forward");
+
+                P (b)->setA4Link (false); put (P (a), "a4", 441); pump (50);
+                ok (is (val (P (b), "a4"), 443) && is (get ("a4"), 441), "unlocking one frees only that one");
+                auto fresh = player (projectA); pump (250);
+                ok (P (fresh)->isA4Linked() && is (val (P (fresh), "a4"), 441), "a new player joins the locked ones");
+                juce::MemoryBlock state; P (a)->getStateInformation (state);
+                put (P (a), "a4", 444); pump (50);
+                auto copy = player (projectA); P (copy)->setStateInformation (state.getData(), (int) state.getSize()); pump (250);
+                ok (is (val (P (copy), "a4"), 444) && is (val (P (a), "a4"), 444) && is (val (P (copy), "detune"), 12.5f), "a pasted copy joins instead of moving the others");
+                auto reopened = player (projectB); P (reopened)->setStateInformation (state.getData(), (int) state.getSize()); pump (250);
+                ok (P (reopened)->isA4Linked() && is (val (P (reopened), "a4"), 441) && is (val (P (reopened), "detune"), 12.5f) && is (val (P (other), "a4"), 440), "the project keeps A4, lock and detune");
+
+                set ("detune", -7); sp->saveQuickPreset (100);
+                ok (! sp->settings->getSlotXml (100).contains ("a4") && ! sp->settings->getSlotXml (100).contains ("detune"), "presets do not contain A4 and detune");
+                set ("a4", 415); set ("detune", 20); while (sp->getNumLayers() > 1) sp->removeLayer (1);
+                for (int slot : { 100, 0, 8 }) { sp->recallQuickPreset (slot); settle(); }
+                ok (is (get ("a4"), 415) && is (get ("detune"), 20) && sp->isA4Linked() && is (val (P (a), "a4"), 415), "presets do not change them");
+                sp->settings->clearSlot (100);
+                sp->setA4Link (false); set ("a4", 440); set ("detune", 0);
             }
 
             // folders and stars for the user's own presets

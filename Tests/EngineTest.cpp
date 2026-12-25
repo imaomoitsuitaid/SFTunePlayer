@@ -433,6 +433,27 @@ int main (int argc, char** argv)
         }
     }
 
+    // ---------------- A4 and detune ----------------
+    {
+        juce::String e1;
+        auto bank = std::make_shared<SoundBank> (*SoundBankLoader::load (dir.getChildFile ("sine.sf2"), e1));
+        auto drum = bank->presets[0].regions[0]; drum.loKey = drum.hiKey = 40; drum.keyTrack = 0.0f;
+        for (auto& r : bank->presets[0].regions) r.loKey = 41;
+        bank->presets[0].regions.push_back (drum);
+        SynthEngine s; s.prepare (sr); s.setBank (bank, 0);
+        EngineParams q; q.attack = 0.001f; q.sustain = 1.0f; s.setParams (q);
+        auto f = [&] (int n) { auto b = play (s, n, sr, 0.9, 1.0); return measureFreq (b, sr, (int) (0.2 * sr), (int) (0.8 * sr)); };
+        const double drumFreq = f (40);
+        q.tuneSemis = 12.0f * std::log2 (442.0f / 440.0f); s.setParams (q);
+        check ("A4 = 442: A4", f (69), 442.0);
+        check ("A4 = 442: C4", f (60), 261.6255653 * 442.0 / 440.0);
+        check ("A4 = 442 leaves unpitched sounds alone", f (40), drumFreq);
+        q.detuneSemis = -0.123f; s.setParams (q);
+        check ("A4 = 442, detune -12.3 cents", f (69), 442.0 * std::exp2 (-12.3 / 1200.0));
+        q.octave = 1; s.setParams (q);
+        check ("... one octave up", f (69), 884.0 * std::exp2 (-12.3 / 1200.0));
+    }
+
     // ---------------- Hanging notes ----------------
     {
         using MM = juce::MidiMessage;

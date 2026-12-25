@@ -10,6 +10,8 @@ struct EngineParams
     float attack = 0.005f, decay = 0.3f, sustain = 0.8f, release = 0.3f; // seconds / 0..1
     float gainDb = 0.0f;
     float bendRangeSemis = 2.0f;
+    float tuneSemis = 0.0f;         // from the A4 setting: moves everything that has a pitch
+    float detuneSemis = 0.0f;
     int   octave = 0;               // transposes new notes by whole octaves (exactly 2:1 in every tuning)
 
     // ---- play mode / portamento ----

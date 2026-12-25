@@ -274,7 +274,7 @@ double SynthEngine::glideShape (double t) const
 
 double SynthEngine::voiceSemis (const Voice& v) const
 {
-    return (v.pitch - v.region->rootKey) * v.region->keyTrack + v.region->tuneCents / 100.0
+    return (v.pitch + params.tuneSemis - v.region->rootKey) * v.region->keyTrack + params.detuneSemis + v.region->tuneCents / 100.0
          + pitchBend * params.bendRangeSemis;
 }
 
