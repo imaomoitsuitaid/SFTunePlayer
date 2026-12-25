@@ -425,13 +425,18 @@ SFTunePlayerEditor::SFTunePlayerEditor (SFTunePlayerProcessor& p)
     glideModeLabel.setText ("Glide when", juce::dontSendNotification);
     glideCurveLabel.setText ("Curve", juce::dontSendNotification);
 
-    for (auto* t : { &fileEnvToggle, &perOctaveToggle })
+    for (auto* t : { &fileEnvToggle, &perOctaveToggle, &envLockToggle, &arpLockToggle })
     {
         addAndMakeVisible (*t);
         t->setColour (juce::ToggleButton::textColourId, Colours::text);
         t->setColour (juce::ToggleButton::tickColourId, Colours::accent);
     }
     fileEnvAttachment   = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (proc.apvts, "useFileEnv", fileEnvToggle);
+    envLockAttachment   = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (proc.apvts, "envLock", envLockToggle);
+    arpLockAttachment   = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (proc.apvts, "arpLock", arpLockToggle);
+    for (auto* t : { &envLockToggle, &arpLockToggle }) t->setColour (juce::ToggleButton::tickColourId, Colours::accent2);
+    arpLockToggle.setTooltip ("While on, choosing a preset leaves the arpeggiator as it is. Everything in this panel still works.");
+    envLockToggle.setTooltip ("While on, choosing a single or layer preset leaves the envelope as it is. The knobs still work.");
     perOctaveAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (proc.apvts, "glidePerOctave", perOctaveToggle);
     fileEnvToggle.onStateChange = [this]
     {
@@ -1776,7 +1781,7 @@ void SFTunePlayerEditor::resized()
 
     {
         auto r = envPanel.reduced (10, 8);
-        r.removeFromTop (20);
+        envLockToggle.setBounds (r.removeFromTop (20).removeFromRight (66));
         fileEnvToggle.setBounds (r.removeFromBottom (24));
         place (r, { &attack, &decay, &sustain, &release });
     }
@@ -1799,7 +1804,10 @@ void SFTunePlayerEditor::resized()
     }
     {
         auto r = arpPanel.reduced (10, 8);
-        arpToggle.setBounds (r.removeFromTop (22).removeFromRight (56));
+        auto header = r.removeFromTop (22);
+        arpLockToggle.setBounds (header.removeFromRight (66));
+        header.removeFromRight (4);
+        arpToggle.setBounds (header.removeFromRight (52));
         place (r.removeFromRight (juce::jmin (110, r.getWidth() / 3)), { &arpLength });
         r.removeFromRight (8);
         const int rowH = juce::jmin (28, r.getHeight() / 3);

@@ -10,7 +10,8 @@ namespace ID
                               baseNote = "baseNote", baseFreq = "baseFreq",
                               voices = "voices", glideTime = "glideTime", glideMode = "glideMode",
                               glideCurve = "glideCurve", glidePerOctave = "glidePerOctave", octave = "octave",
-                              arpOn = "arpOn", arpMode = "arpMode", arpRate = "arpRate", arpLength = "arpLength", arpOctaves = "arpOctaves";
+                              arpOn = "arpOn", arpMode = "arpMode", arpRate = "arpRate", arpLength = "arpLength", arpOctaves = "arpOctaves",
+                              envLock = "envLock", arpLock = "arpLock";
 
     // Everything a layer has for itself. Shared by all layers: the tuning (baseNote, baseFreq), the envelope and
     // the play mode / portamento, so that layered sounds behave like one instrument.
@@ -18,7 +19,8 @@ namespace ID
     // v1.7.0 / v1.7.1 stored these for every layer, too
     static const juce::StringArray onceStoredPerLayer { useFileEnv, attack, decay, sustain, release,
                                                         voices, glideTime, glideMode, glideCurve, glidePerOctave };
-    // How the keys are played, not what they sound like: quick presets leave these alone.
+    // Presets leave these alone while the lock next to them (envLock, arpLock) is on.
+    static const juce::StringArray envelope { useFileEnv, attack, decay, sustain, release };
     static const juce::StringArray arpeggiator { arpOn, arpMode, arpRate, arpLength, arpOctaves };
     static const juce::Identifier layersTree ("LAYERS"), layerTree ("LAYER");
 }
@@ -61,6 +63,9 @@ juce::AudioProcessorValueTreeState::ParameterLayout SFTunePlayerProcessor::creat
     p.push_back (std::make_unique<AudioParameterBool>   (ParameterID { ID::glidePerOctave, 1 }, "Glide Time per Octave", false));
     p.push_back (std::make_unique<AudioParameterInt> (ParameterID { ID::octave, 1 }, "Octave", -2, 2, 0,
                      AudioParameterIntAttributes().withStringFromValueFunction ([] (int v, int) { return (v > 0 ? "+" : "") + String (v); })));
+
+    p.push_back (std::make_unique<AudioParameterBool> (ParameterID { ID::envLock, 1 }, "Lock Envelope", false));
+    p.push_back (std::make_unique<AudioParameterBool> (ParameterID { ID::arpLock, 1 }, "Lock Arpeggiator", false));
 
     // ---- arpeggiator ----
     StringArray rateNames;
@@ -622,8 +627,13 @@ void SFTunePlayerProcessor::recallQuickPreset (int slot)
         ++uiChangeCounter;
         return;
     }
-    for (auto& id : ID::arpeggiator)
+    juce::StringArray keep { ID::envLock, ID::arpLock };
+    if (apvts.getRawParameterValue (ID::envLock)->load() > 0.5f) keep.addArray (ID::envelope);
+    const bool hasArpeggiator = state.getChildWithProperty ("id", ID::arpOn).isValid();        // not in presets from before v1.9.0
+    if (! hasArpeggiator || apvts.getRawParameterValue (ID::arpLock)->load() > 0.5f) keep.addArray (ID::arpeggiator);
+    for (auto& id : keep)
     {
+        for (auto layer : state.getChildWithName (ID::layersTree)) layer.removeProperty (id, nullptr);      // v1.7.0 / v1.7.1 stored it there, too
         state.removeChild (state.getChildWithProperty ("id", id), nullptr);
         state.appendChild (juce::ValueTree ("PARAM", { { "id", id }, { "value", apvts.getRawParameterValue (id)->load() } }), nullptr);
     }

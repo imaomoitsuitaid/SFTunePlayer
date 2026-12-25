@@ -276,8 +276,8 @@ private:
     juce::ComboBox glideModeBox, glideCurveBox;
     juce::Label glideModeLabel, glideCurveLabel;
     juce::ToggleButton fileEnvToggle { "Use envelope from file" };
-    juce::ToggleButton perOctaveToggle { "Time per octave" };
-    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> fileEnvAttachment, perOctaveAttachment;
+    juce::ToggleButton perOctaveToggle { "Time per octave" }, envLockToggle { "Lock" }, arpLockToggle { "Lock" };
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> fileEnvAttachment, perOctaveAttachment, envLockAttachment, arpLockAttachment;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> glideModeAttachment, glideCurveAttachment;
 
     // arpeggiator

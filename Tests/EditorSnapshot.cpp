@@ -565,6 +565,41 @@ int main (int argc, char** argv)
                 sp->recallQuickPreset (8); settle(); sp->addLayer(); sp->setLayerMuted (1, true); pump (200);
             }
 
+            // envelope lock
+            {
+                while (sp->getNumLayers() > 1) sp->removeLayer (1);
+                sp->loadSoundFileAsync (files[0]); settle(); sp->addLayer(); sp->loadSoundFileAsync (files[1]); settle();
+                auto env = [&] (float a, float d, float s, float r, float file) { set ("attack", a); set ("decay", d); set ("sustain", s); set ("release", r); set ("useFileEnv", file); };
+                auto isEnv = [&] (float a, float d, float s, float r, float file)
+                { return std::abs (get ("attack") - a) < 0.01f && std::abs (get ("decay") - d) < 0.01f && std::abs (get ("sustain") - s) < 0.01f && std::abs (get ("release") - r) < 0.01f && std::abs (get ("useFileEnv") - file) < 0.1f; };
+                env (0.1f, 0.2f, 0.3f, 0.4f, 1); set ("voices", 5);
+                sp->saveQuickPreset (101); sp->saveQuickPreset (100);
+                {   // the way v1.7.0 saved it
+                    auto xml = juce::parseXML (sp->settings->getSlotXml (101));
+                    for (auto* l : xml->getChildByName ("LAYERS")->getChildIterator()) { l->setAttribute ("attack", 0.1); l->setAttribute ("sustain", 0.3); l->setAttribute ("release", 0.4); }
+                    sp->settings->setSlot (103, "old", xml->toString());
+                }
+                env (1, 2, 0.9f, 3, 0); set ("voices", 9); set ("envLock", 1);
+                bool kept = true;
+                for (int slot : { 101, 103 }) { sp->recallQuickPreset (slot); settle(); kept = kept && isEnv (1, 2, 0.9f, 3, 0) && get ("envLock") > 0.5f; }
+                ok (kept && juce::roundToInt (get ("voices")) == 5 && sp->getNumLayers() == 2, "envelope lock: a layer preset changes everything but the envelope");
+                while (sp->getNumLayers() > 1) sp->removeLayer (1);
+                sp->recallQuickPreset (100); settle();
+                ok (isEnv (1, 2, 0.9f, 3, 0), "... a single preset, too");
+                set ("attack", 0.5f); sp->addUndoStep(); set ("attack", 0.7f); sp->undo(); settle();
+                ok (std::abs (get ("attack") - 0.5f) < 0.01f, "... but undo still works on it");
+                juce::MemoryBlock locked; sp->getStateInformation (locked);
+                set ("envLock", 0); sp->recallQuickPreset (101); settle();
+                ok (isEnv (0.1f, 0.2f, 0.3f, 0.4f, 1), "unlocked: presets bring their envelope");
+                sp->saveQuickPreset (101);
+                sp->setStateInformation (locked.getData(), (int) locked.getSize()); settle();
+                ok (get ("envLock") > 0.5f && std::abs (get ("attack") - 0.5f) < 0.01f, "the project keeps the lock and the envelope");
+                sp->recallQuickPreset (101); settle();
+                ok (get ("envLock") > 0.5f, "a preset saved unlocked does not open the lock");
+                set ("envLock", 0); env (0.005f, 0.01f, 1, 0.01f, 0); set ("voices", 8);
+                for (int slot : { 100, 101, 103 }) sp->settings->clearSlot (slot);
+            }
+
             // folders and stars for the user's own presets
             {
                 auto& st = *sp->settings;
@@ -781,8 +816,24 @@ int main (int argc, char** argv)
                 ok (level (0.1) > 0.02f && level (0.6) < 0.002f && level (1.6) < 0.002f, "note length 40 %: silence between the notes");
                 { juce::MidiBuffer m; m.addEvent (juce::MidiMessage::allNotesOff (1), 0); sp->processBlock (b, m); }
 
-                sp->recallQuickPreset (1); settle(); sp->recallQuickPreset (8); settle();
-                ok (get ("arpOn") > 0.5f && juce::roundToInt (get ("arpMode")) == 2 && std::abs (get ("arpLength") - 0.4f) < 0.01f, "presets leave the arpeggiator alone");
+                auto isArp = [&] (float on, int mode, float length) { return std::abs (get ("arpOn") - on) < 0.1f && juce::roundToInt (get ("arpMode")) == mode && std::abs (get ("arpLength") - length) < 0.01f; };
+                sp->saveQuickPreset (101);                                          // with this arpeggio
+                {
+                    auto xml = juce::parseXML (sp->settings->getSlotXml (101));     // the same without: from before v1.9.0
+                    for (auto* e = xml->getFirstChildElement(); e != nullptr;)
+                    { auto* next = e->getNextElement(); if (e->getStringAttribute ("id").startsWith ("arp")) xml->removeChildElement (e, true); e = next; }
+                    sp->settings->setSlot (103, "old", xml->toString());
+                }
+                set ("arpOn", 0); set ("arpMode", 1); set ("arpLength", 1.3f); set ("arpLock", 1);
+                sp->recallQuickPreset (101); settle();
+                ok (isArp (0, 1, 1.3f) && get ("arpLock") > 0.5f, "arpeggiator lock: a preset leaves it as it is");
+                set ("arpLock", 0); sp->recallQuickPreset (103); settle();
+                ok (isArp (0, 1, 1.3f), "a preset from before there was an arpeggiator leaves it as it is");
+                set ("envLock", 1); sp->recallQuickPreset (101); settle();
+                ok (isArp (1, 2, 0.4f) && get ("arpLock") < 0.5f, "unlocked: presets bring their arpeggio (the envelope lock is separate)");
+                set ("envLock", 0); sp->settings->clearSlot (101); sp->settings->clearSlot (103);
+                sp->recallQuickPreset (8); settle();
+                set ("arpOn", 1); set ("arpMode", 2); set ("arpLength", 0.4f);
                 juce::MemoryBlock saved; sp->getStateInformation (saved);
                 set ("arpOn", 0); set ("arpLength", 1);
                 sp->setStateInformation (saved.getData(), (int) saved.getSize()); settle();
