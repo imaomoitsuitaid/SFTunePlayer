@@ -92,7 +92,7 @@ public:
     void undo() { stepHistory (undoStack, redoStack, "Undo"); }
     void redo() { stepHistory (redoStack, undoStack, "Redo"); }
 
-    // ---- quick presets (one-tap slots, shared across projects); see GlobalSettings for the two kinds ----
+    // ---- the user's own presets (shared across projects); see GlobalSettings for the two kinds ----
     void saveQuickPreset (int slot);
     void recallQuickPreset (int slot);
     juce::String describeCurrentSound() const;

@@ -512,8 +512,11 @@ void SFTunePlayerProcessor::changeSettings (const std::function<void()>& change)
     const auto before = settings->getUndoValues();
     change();
     const auto after = settings->getUndoValues();
-    for (auto& key : before.getAllKeys())
-        if (before[key] != after[key]) step.settings.push_back ({ key, after[key], before[key] });
+    auto valueIn = [] (const std::map<juce::String, juce::String>& m, const juce::String& key) { const auto it = m.find (key); return it != m.end() ? it->second : juce::String(); };
+    auto keys = before;
+    keys.insert (after.begin(), after.end());               // a new preset has keys that were not there before
+    for (auto& [key, unused] : keys)
+        if (valueIn (before, key) != valueIn (after, key)) step.settings.push_back ({ key, valueIn (after, key), valueIn (before, key) });
     lastGestureParam = -1;
     if (step.settings.empty()) return;
     pushUndoStep (std::move (step));
@@ -567,12 +570,12 @@ void SFTunePlayerProcessor::stepHistory (std::vector<Step>& from, std::vector<St
 
 void SFTunePlayerProcessor::saveQuickPreset (int slot)
 {
-    if (! juce::isPositiveAndBelow (slot, GlobalSettings::totalSlots)) return;
-    const bool layered = slot >= GlobalSettings::firstLayerSlot;
+    if (slot < 0) return;
+    const bool layered = GlobalSettings::isLayerSlot (slot);
     const auto name = layered ? describeAllLayers() : describeCurrentSound();
     if (auto xml = createState (layered).createXml())
         settings->setSlot (slot, name, xml->toString (juce::XmlElement::TextFormat().singleLine()));
-    status = (layered ? "Saved to layer preset " : "Saved to single preset ") + juce::String (slot % GlobalSettings::numSlots + 1) + ": " + name;
+    status = juce::String (layered ? "Saved layer preset: " : "Saved single preset: ") + name;
     statusError = false;
     ++uiChangeCounter;
 }
@@ -583,7 +586,7 @@ void SFTunePlayerProcessor::recallQuickPreset (int slot)
     if (xml == nullptr) return;
     auto state = juce::ValueTree::fromXml (*xml);
 
-    if (slot < GlobalSettings::firstLayerSlot && numLayers > 1)
+    if (! GlobalSettings::isLayerSlot (slot) && numLayers > 1)
     {
         // a single sound goes into the selected layer; the other layers and what they share (tuning, envelope, play mode) stay as they are
         std::map<juce::String, float> v;

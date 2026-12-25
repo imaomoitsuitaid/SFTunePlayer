@@ -5,6 +5,7 @@
 
 class SFTunePlayerEditor : public juce::AudioProcessorEditor,
                            public juce::FileDragAndDropTarget,
+                           public juce::DragAndDropContainer,
                            private juce::Timer,
                            private juce::MidiKeyboardState::Listener,
                            private juce::ChangeListener
@@ -64,17 +65,105 @@ private:
         }
     };
 
-    // one-tap quick preset slot: tap = recall (or save if empty), right-click = menu
+    // dragging one of the user's presets: what is dragged, and back
+    static juce::String dragName (int slot) { return "SF Tune preset " + juce::String (slot); }
+    static int draggedSlot (const juce::var& v)
+    {
+        const auto t = v.toString();
+        return t.startsWith ("SF Tune preset ") ? t.getTrailingIntValue() : -1;
+    }
+
+    // one of the user's presets: tap = recall, star = favourite, right-click = menu. slot -1 = the "+ save" button.
     struct SlotButton : public juce::TextButton
     {
-        std::function<void()> onRightClick;
-        int number = 1; juce::String name; bool used = false, active = false;
+        std::function<void()> onRightClick, onStar;
+        std::function<bool (int)> onWheel;                      // false: let the surrounding list scroll
+        bool dragged = false;                                   // this press became a drag: not a click
+        int slot = -1, number = 1; juce::String name, folder; bool active = false, starred = false;
+        juce::Rectangle<int> starArea() const { return getLocalBounds().removeFromRight (22).removeFromTop (20); }
         void paintButton (juce::Graphics&, bool over, bool down) override;
         void mouseDown (const juce::MouseEvent& e) override
         {
-            if (e.mods.isPopupMenu()) { if (onRightClick) onRightClick(); return; }
+            if (e.mods.isPopupMenu()) { if (onRightClick && slot >= 0) onRightClick(); return; }
+            if (slot >= 0 && starArea().contains (e.getPosition())) { if (onStar) onStar(); return; }
+            dragged = false;
             juce::TextButton::mouseDown (e);
         }
+        void mouseDrag (const juce::MouseEvent& e) override
+        {
+            if (slot >= 0 && isDown() && ! dragged && e.getDistanceFromDragStart() > 6)
+                if (auto* container = juce::DragAndDropContainer::findParentDragContainerFor (this))
+                {
+                    dragged = true;
+                    container->startDragging (dragName (slot), this);
+                }
+            juce::TextButton::mouseDrag (e);
+        }
+        void mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w) override
+        {
+            const float d = std::abs (w.deltaX) > std::abs (w.deltaY) ? -w.deltaX : w.deltaY;
+            if (d != 0.0f && ! (onWheel && onWheel (d > 0.0f ? -1 : 1))) juce::Component::mouseWheelMove (e, w);
+        }
+    };
+
+    // "All", then one tab per preset folder; the mouse wheel scrolls when they do not fit
+    struct FolderTabs : public juce::Component, public juce::SettableTooltipClient, public juce::DragAndDropTarget
+    {
+        std::function<void (const juce::String&, int)> onDrop;
+        int dropTab = -1;
+        int tabAt (juce::Point<float>) const;
+        bool isInterestedInDragSource (const SourceDetails& d) override { return draggedSlot (d.description) >= 0; }
+        void itemDragMove (const SourceDetails&) override;
+        void itemDragExit (const SourceDetails&) override { dropTab = -1; repaint(); }
+        void itemDropped (const SourceDetails&) override;
+        std::function<void (const juce::String&)> onSelect, onMenu;     // empty = "All"
+        juce::StringArray folders;
+        juce::Array<int> counts;                                        // first one: all presets
+        juce::String selected;
+        float scroll = 0.0f;
+        std::vector<juce::Rectangle<float>> layout() const;
+        void showSelected();
+        void paint (juce::Graphics&) override;
+        void mouseDown (const juce::MouseEvent&) override;
+        void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
+        void scrollTo (float);
+    };
+
+    // Organizer: all folders as tiles. Tiles: All, Unsorted, the folders, "+ New folder".
+    struct FolderGrid : public juce::Component, public juce::DragAndDropTarget
+    {
+        enum { all = 0, unsorted = 1, firstFolder = 2 };
+        std::function<void (int)> onSelect;
+        std::function<void (int, int)> onDrop;                          // tile, slot
+        std::function<void (const juce::String&)> onMenu;
+        juce::StringArray folders;
+        juce::Array<int> counts;                                        // for all, unsorted, the folders
+        int selected = unsorted, hover = -1;
+        int numTiles() const { return firstFolder + folders.size() + 1; }
+        juce::Rectangle<int> tile (int index) const;
+        int tileAt (juce::Point<int>) const;
+        int heightFor (int width) const;
+        void paint (juce::Graphics&) override;
+        void mouseDown (const juce::MouseEvent&) override;
+        bool isInterestedInDragSource (const SourceDetails& d) override { return draggedSlot (d.description) >= 0; }
+        void itemDragMove (const SourceDetails&) override;
+        void itemDragExit (const SourceDetails&) override { hover = -1; repaint(); }
+        void itemDropped (const SourceDetails&) override;
+    };
+
+    // covers the lower right part of the window while presets are being sorted
+    struct Organizer : public juce::Component
+    {
+        FolderGrid grid;
+        juce::Component cards;
+        juce::OwnedArray<SlotButton> cardButtons;                       // only ever grows; unused ones are hidden
+        int numCards = 0;
+        juce::Viewport gridView, cardView;
+        juce::TextButton saveSingle { "+ Save this sound" }, saveLayers { "+ Save all layers" }, close { "Close" };
+        Organizer();
+        void layoutCards();
+        void resized() override;
+        void paint (juce::Graphics&) override;
     };
 
     // one layer: click = select, M = mute, x = remove
@@ -101,7 +190,15 @@ private:
     void refreshSlots();
     void slotClicked (int slot);
     void slotMenu (int slot);
-    void renameSlot (int slot);
+    void saveNewSlot (bool layered, const juce::String& folder);
+    void showFolder (const juce::String& name);
+    void folderMenu (const juce::String& name);
+    void newFolder (int slotToMove = -1);
+    void moveToFolder (int slot, const juce::String& folder);
+    void wireSlotButton (SlotButton&);
+    void refreshOrganizer();
+    void turnPage (bool layered, int delta);
+    void askForText (const juce::String& title, const juce::String& initial, std::function<void (const juce::String&)> onOk);
     void handleNoteOn (juce::MidiKeyboardState*, int, int note, float) override { lastNote = note; }
     void handleNoteOff (juce::MidiKeyboardState*, int, int, float) override {}
     void changeListenerCallback (juce::ChangeBroadcaster* b) override
@@ -135,7 +232,17 @@ private:
     juce::TextButton prevButton { "< Prev" }, nextButton { "Next >" };
     juce::TextButton randomFileButton { "Random" }, randomPresetButton { "Random" };
     juce::ToggleButton favOnlyToggle { "Favorites only" }, presetFavOnlyToggle { "Favorites only" }, previewToggle { "Preview sound on click" };
-    juce::OwnedArray<SlotButton> slotButtons;
+    static constexpr int slotsPerRow = 8;
+    juce::OwnedArray<SlotButton> slotButtons;       // the visible page: first the single presets, then the layer presets
+    int slotPage[2] { 0, 0 }, slotPages[2] { 1, 1 };
+    juce::TextButton pageButtons[2][2];             // [kind][previous / next]
+    juce::Label pageLabels[2];
+    FolderTabs folderTabs;
+    juce::TextButton newFolderButton { "+ Folder" };
+    juce::ToggleButton slotFavOnlyToggle { "Favorites only" };
+    SearchBox slotSearch;
+    juce::TextButton organizeButton { "Organize..." };
+    Organizer organizer;
     juce::Label slotHeader, layerSlotHeader;
     int activeSlot = -1;
     juce::OwnedArray<LayerChip> layerChips;

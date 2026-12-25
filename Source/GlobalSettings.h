@@ -1,20 +1,18 @@
 #pragma once
 #include <juce_data_structures/juce_data_structures.h>
 #include <juce_events/juce_events.h>
+#include <algorithm>
+#include <map>
 #include <vector>
 
 // ============================================================================
 //  Settings shared by every instance of the plug-in and kept between projects:
-//  favourite sound files and presets inside them, the quick-preset slots and the preview option.
+//  favourite sound files and presets inside them, the user's own presets with their folders and the preview option.
 //  Use through juce::SharedResourcePointer<GlobalSettings>.
 // ============================================================================
 class GlobalSettings : public juce::ChangeBroadcaster
 {
 public:
-    static constexpr int numSlots = 8;                      // per kind
-    // slots 0..7: presets of a single sound; slots 8..15: presets of all layers together
-    static constexpr int firstLayerSlot = numSlots, totalSlots = 2 * numSlots;
-
     GlobalSettings()
     {
         juce::PropertiesFile::Options o;
@@ -62,44 +60,84 @@ public:
         sendChangeMessage();
     }
 
-    // ---- quick presets ----
-    bool slotUsed (int i) const          { return getSlotXml (i).isNotEmpty(); }
-    juce::String getSlotName (int i) const { return file().getValue ("slotName" + juce::String (i)); }
-    juce::String getSlotXml (int i) const  { return file().getValue ("slot" + juce::String (i)); }
-    void setSlot (int i, const juce::String& name, const juce::String& xml)
+    // ---- the user's own presets ----
+    // Every preset has a number that never changes; the numbers give the order. There is no limit.
+    static bool isLayerSlot (int i) { return i < 16 ? i >= 8 : i % 2 == 1; }     // 0-7 and 8-15 are all there was before v1.10.0
+    const std::vector<int>& usedSlots() const { return slots; }
+    int newSlot (bool layered) const                        // comes after all others of its kind
     {
-        file().setValue ("slotName" + juce::String (i), name);
-        file().setValue ("slot" + juce::String (i), xml);
-        sendChangeMessage();
-    }
-    void renameSlot (int i, const juce::String& name) { file().setValue ("slotName" + juce::String (i), name); sendChangeMessage(); }
-    void clearSlot (int i)
-    {
-        file().removeValue ("slotName" + juce::String (i));
-        file().removeValue ("slot" + juce::String (i));
-        sendChangeMessage();
+        int n = layered ? 8 : 0;
+        for (int i : slots) if (isLayerSlot (i) == layered) n = juce::jmax (n, i + 1);
+        while (isLayerSlot (n) != layered) ++n;
+        return n;
     }
 
-    // ---- undo: everything a click can change here ----
-    juce::StringPairArray getUndoValues() const
+    bool slotUsed (int i) const            { return getSlotXml (i).isNotEmpty(); }
+    juce::String getSlotName (int i) const { return file().getValue ("slotName" + juce::String (i)); }
+    juce::String getSlotXml (int i) const  { return file().getValue ("slot" + juce::String (i)); }
+    juce::String getSlotFolder (int i) const { return file().getValue ("slotFolder" + juce::String (i)); }    // empty = in no folder
+    bool isSlotFavourite (int i) const     { return file().getBoolValue ("slotStar" + juce::String (i)); }
+    void setSlot (int i, const juce::String& name, const juce::String& xml)     // keeps the folder and the star
     {
-        juce::StringPairArray v (false);
-        for (auto* key : { "favourites", "favouritePresets", "randomExcluded" }) v.set (key, file().getValue (key));
-        for (int i = 0; i < totalSlots; ++i) { v.set ("slot" + juce::String (i), getSlotXml (i)); v.set ("slotName" + juce::String (i), getSlotName (i)); }
+        set ("slotName" + juce::String (i), name);
+        set ("slot" + juce::String (i), xml);
+        changed();
+    }
+    void renameSlot (int i, const juce::String& name)        { set ("slotName" + juce::String (i), name); changed(); }
+    void setSlotFolder (int i, const juce::String& folder)   { set ("slotFolder" + juce::String (i), folder); changed(); }
+    void toggleSlotFavourite (int i)                         { set ("slotStar" + juce::String (i), isSlotFavourite (i) ? "" : "1"); changed(); }
+    void clearSlot (int i)
+    {
+        for (auto* key : slotKeys) set (key + juce::String (i), {});
+        changed();
+    }
+
+    // ---- folders for them ----
+    const juce::StringArray& getPresetFolders() const { return presetFolders; }
+    static juce::String cleanFolderName (const juce::String& name) { return name.replaceCharacters ("\r\n\t", "   ").trim().substring (0, 60).trim(); }
+    bool addPresetFolder (const juce::String& nameIn)
+    {
+        const auto name = cleanFolderName (nameIn);
+        if (name.isEmpty() || presetFolders.contains (name)) return false;
+        storeFolders (presetFolders, name);
+        return true;
+    }
+    bool renamePresetFolder (const juce::String& from, const juce::String& toIn)
+    {
+        const auto to = cleanFolderName (toIn);
+        if (to.isEmpty() || presetFolders.contains (to) || ! presetFolders.contains (from)) return false;
+        for (int i : slots) if (getSlotFolder (i) == from) set ("slotFolder" + juce::String (i), to);
+        auto list = presetFolders;
+        list.set (list.indexOf (from), to);
+        storeFolders (list);
+        return true;
+    }
+    void removePresetFolder (const juce::String& name)       // the presets in it stay
+    {
+        for (int i : slots) if (getSlotFolder (i) == name) set ("slotFolder" + juce::String (i), {});
+        auto list = presetFolders;
+        list.removeString (name);
+        storeFolders (list);
+    }
+    juce::String getShownFolder() const            { return file().getValue ("shownPresetFolder"); }      // not part of undo
+    void setShownFolder (const juce::String& name) { set ("shownPresetFolder", name); }
+
+    // ---- undo: everything a click can change here ----
+    std::map<juce::String, juce::String> getUndoValues() const
+    {
+        std::map<juce::String, juce::String> v;
+        for (auto* key : { "favourites", "favouritePresets", "randomExcluded", "presetFolders" }) v[key] = file().getValue (key);
+        for (int i : slots) for (auto* key : slotKeys) v[key + juce::String (i)] = file().getValue (key + juce::String (i));
         return v;
     }
     // Other instances of the plug-in write here as well: a value they have changed since is left alone.
     struct Change { juce::String key, expected, value; };
     void apply (const std::vector<Change>& changes)
     {
-        bool changed = false;
+        bool any = false;
         for (auto& c : changes)
-            if (file().getValue (c.key) == c.expected)
-            {
-                if (c.value.isEmpty()) file().removeValue (c.key); else file().setValue (c.key, c.value);
-                changed = true;
-            }
-        if (changed) { readLists(); sendChangeMessage(); }
+            if (file().getValue (c.key) == c.expected) { set (c.key, c.value); any = true; }
+        if (any) changed();
     }
 
     // ---- preview ----
@@ -107,12 +145,32 @@ public:
     void setPreviewEnabled (bool b) { file().setValue ("preview", b); sendChangeMessage(); }
 
 private:
+    static constexpr const char* slotKeys[] { "slot", "slotName", "slotFolder", "slotStar" };       // each followed by the number
+    void set (const juce::String& key, const juce::String& value) { if (value.isEmpty()) file().removeValue (key); else file().setValue (key, value); }
+    void changed() { readLists(); sendChangeMessage(); }
+    void storeFolders (juce::StringArray list, const juce::String& added = {})
+    {
+        list.add (added);
+        list.removeEmptyStrings();
+        list.sortNatural();
+        set ("presetFolders", list.joinIntoString ("\n"));
+        changed();
+    }
     void readLists()
     {
         auto read = [this] (juce::StringArray& list, const char* key) { list.clear(); list.addLines (file().getValue (key)); list.removeEmptyStrings(); };
         read (favourites, "favourites");
         read (favouritePresets, "favouritePresets");
         read (randomExcluded, "randomExcluded");
+        read (presetFolders, "presetFolders");
+        slots.clear();
+        for (auto& key : file().getAllProperties().getAllKeys())
+        {
+            const auto number = key.fromFirstOccurrenceOf ("slot", false, false);
+            if (key.startsWith ("slot") && number.isNotEmpty() && number.containsOnly ("0123456789") && slotUsed (number.getIntValue()))
+                slots.push_back (number.getIntValue());
+        }
+        std::sort (slots.begin(), slots.end());
     }
     juce::PropertiesFile& file() const { return *const_cast<juce::ApplicationProperties&> (props).getUserSettings(); }
     juce::ApplicationProperties props;
@@ -121,5 +179,6 @@ private:
     {
         return f.getFullPathName() + "|" + presetName.replaceCharacters ("\r\n", "  ");
     }
-    juce::StringArray favourites, favouritePresets, randomExcluded;
+    juce::StringArray favourites, favouritePresets, randomExcluded, presetFolders;
+    std::vector<int> slots;
 };

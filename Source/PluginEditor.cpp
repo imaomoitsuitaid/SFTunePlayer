@@ -255,7 +255,7 @@ SFTunePlayerEditor::SFTunePlayerEditor (SFTunePlayerProcessor& p)
     previewToggle.onClick = [this] { proc.settings->setPreviewEnabled (previewToggle.getToggleState()); };
 
     // ---- quick presets ----
-    slotHeader.setText ("SINGLE PRESETS   the selected sound only   (tap = recall  /  empty slot = save  /  right-click = menu)", juce::dontSendNotification);
+    slotHeader.setText ("SINGLE PRESETS   the selected sound only   (drag onto a folder  /  right-click = more)", juce::dontSendNotification);
     layerSlotHeader.setText ("LAYER PRESETS   all layers together", juce::dontSendNotification);
     for (auto* l : { &slotHeader, &layerSlotHeader })
     {
@@ -264,13 +264,76 @@ SFTunePlayerEditor::SFTunePlayerEditor (SFTunePlayerProcessor& p)
         l->setColour (juce::Label::textColourId, Colours::dim);
         l->setMinimumHorizontalScale (0.5f);
     }
-    for (int i = 0; i < GlobalSettings::totalSlots; ++i)
+    for (int i = 0; i < 2 * slotsPerRow; ++i)
     {
         auto* b = slotButtons.add (new SlotButton());
+        const bool layered = i >= slotsPerRow;
         addAndMakeVisible (b);
-        b->onClick = [this, i] { slotClicked (i); };
-        b->onRightClick = [this, i] { slotMenu (i); };
+        wireSlotButton (*b);
+        b->onClick = [this, b, layered]
+        {
+            if (b->dragged) return;
+            if (b->slot >= 0) slotClicked (b->slot); else saveNewSlot (layered, folderTabs.selected);
+        };
+        b->onWheel = [this, layered] (int d) { turnPage (layered, d); return true; };
     }
+    for (int kind = 0; kind < 2; ++kind)
+    {
+        for (int next = 0; next < 2; ++next)
+        {
+            auto& b = pageButtons[kind][next];
+            b.setButtonText (next == 1 ? ">" : "<");
+            b.onClick = [this, kind, next] { turnPage (kind == 1, next == 1 ? 1 : -1); };
+            addChildComponent (b);
+        }
+        addChildComponent (pageLabels[kind]);
+        pageLabels[kind].setJustificationType (juce::Justification::centred);
+        pageLabels[kind].setFont (juce::FontOptions (11.5f));
+        pageLabels[kind].setColour (juce::Label::textColourId, Colours::dim);
+    }
+    addAndMakeVisible (folderTabs);
+    folderTabs.setTooltip ("Folders for your presets. New presets go into the folder shown here. Right-click: rename / delete.");
+    folderTabs.onSelect = [this] (const juce::String& name) { showFolder (name); };
+    folderTabs.onMenu   = [this] (const juce::String& name) { folderMenu (name); };
+    folderTabs.onDrop   = [this] (const juce::String& name, int slot) { moveToFolder (slot, name); };
+    folderTabs.selected = proc.settings->getShownFolder();
+    addAndMakeVisible (newFolderButton);
+    newFolderButton.onClick = [this] { newFolder(); };
+    addAndMakeVisible (organizeButton);
+    organizeButton.setTooltip ("Sort your presets into folders by dragging them");
+    organizeButton.onClick = [this] { organizer.setVisible (true); organizer.toFront (false); refreshOrganizer(); };
+    addChildComponent (organizer);
+    organizer.close.onClick = [this] { organizer.setVisible (false); };
+    auto openFolder = [this] { const int i = organizer.grid.selected - FolderGrid::firstFolder; return i >= 0 ? organizer.grid.folders[i] : juce::String(); };
+    organizer.saveSingle.onClick = [this, openFolder] { saveNewSlot (false, openFolder()); };
+    organizer.saveLayers.onClick = [this, openFolder] { saveNewSlot (true, openFolder()); };
+    organizer.grid.onMenu = [this] (const juce::String& name) { folderMenu (name); };
+    organizer.grid.onSelect = [this] (int tile)
+    {
+        if (tile == organizer.grid.numTiles() - 1) { newFolder(); return; }
+        organizer.grid.selected = tile;
+        organizer.cardView.setViewPosition (0, 0);
+        refreshOrganizer();
+    };
+    organizer.grid.onDrop = [this] (int tile, int slot)
+    {
+        if (tile == organizer.grid.numTiles() - 1) newFolder (slot);
+        else if (tile != FolderGrid::all) moveToFolder (slot, tile == FolderGrid::unsorted ? juce::String() : organizer.grid.folders[tile - FolderGrid::firstFolder]);
+    };
+    addAndMakeVisible (slotFavOnlyToggle);
+    slotFavOnlyToggle.setColour (juce::ToggleButton::textColourId, Colours::text);
+    slotFavOnlyToggle.setColour (juce::ToggleButton::tickColourId, Colours::accent2);
+    slotFavOnlyToggle.onClick = [this] { slotPage[0] = slotPage[1] = 0; refreshSlots(); };
+    addAndMakeVisible (slotSearch);
+    slotSearch.setTextToShowWhenEmpty ("Search presets", Colours::dim);
+    slotSearch.setTooltip ("Looks in all folders");
+    slotSearch.onTextChange = [this] { slotPage[0] = slotPage[1] = 0; refreshSlots(); };
+    slotSearch.onNavKey = [this] (const juce::KeyPress& k)
+    {
+        if (slotSearch.isEmpty() && keyPressed (k)) return true;
+        if (k == juce::KeyPress::escapeKey) { slotSearch.clear(); refreshSlots(); return true; }
+        return false;
+    };
     proc.settings->addChangeListener (this);
 
     // ---- layers ----
@@ -770,24 +833,134 @@ void SFTunePlayerEditor::filesDropped (const juce::StringArray& files, int, int)
 
 void SFTunePlayerEditor::SlotButton::paintButton (juce::Graphics& g, bool over, bool down)
 {
+    const bool used = slot >= 0;
     auto r = getLocalBounds().toFloat().reduced (0.5f);
     juce::Colour fill = active ? Colours::accent.darker (0.35f) : used ? Colours::panelHi : Colours::bg;
     if (over) fill = fill.brighter (0.12f);
     if (down) fill = fill.brighter (0.25f);
     g.setColour (fill);
     g.fillRoundedRectangle (r, 5.0f);
+    auto inner = getLocalBounds().reduced (7, 3);
     if (! used)
     {
         g.setColour (Colours::dim.withAlpha (0.4f));
         g.drawRoundedRectangle (r.reduced (0.5f), 5.0f, 1.0f);
+        g.setColour (Colours::dim);
+        g.setFont (juce::FontOptions (12.5f));
+        g.drawText ("+ save", inner, juce::Justification::centred);
+        return;
     }
-    auto inner = getLocalBounds().reduced (7, 3);
+    auto top = inner.removeFromTop (13);
+    drawStar (g, starArea().withSizeKeepingCentre (13, 13).toFloat(), starred);
+    top.removeFromRight (16);
     g.setColour (active ? Colours::text : Colours::accent2);
     g.setFont (juce::FontOptions (11.0f, juce::Font::bold));
-    g.drawText (juce::String (number), inner.removeFromTop (13), juce::Justification::topLeft);
-    g.setColour (used ? Colours::text : Colours::dim);
-    g.setFont (juce::FontOptions (12.5f, used ? juce::Font::bold : juce::Font::plain));
-    g.drawFittedText (used ? name : juce::String ("+ save"), inner, juce::Justification::centredLeft, 2, 0.8f);
+    g.drawText (juce::String (number), top.removeFromLeft (number > 9 ? 17 : 11), juce::Justification::topLeft);
+    g.setColour (active ? Colours::text.withAlpha (0.7f) : Colours::dim);
+    g.setFont (juce::FontOptions (10.5f));
+    g.drawText (folder, top, juce::Justification::topLeft, true);
+    g.setColour (Colours::text);
+    g.setFont (juce::FontOptions (12.5f, juce::Font::bold));
+    g.drawFittedText (name, inner, juce::Justification::centredLeft, 2, 0.8f);
+}
+
+// ============================================================================
+std::vector<juce::Rectangle<float>> SFTunePlayerEditor::FolderTabs::layout() const
+{
+    std::vector<juce::Rectangle<float>> tabs;
+    const juce::Font font (juce::FontOptions (12.5f, juce::Font::bold));
+    float x = 0.0f;
+    for (int i = 0; i <= folders.size(); ++i)
+    {
+        const auto text = (i == 0 ? juce::String ("All") : folders[i - 1]) + "  " + juce::String (counts[i]);
+        const float w = juce::jlimit (40.0f, 180.0f, juce::GlyphArrangement::getStringWidth (font, text) + 20.0f);
+        tabs.push_back ({ x, 0.0f, w, (float) getHeight() });
+        x += w + 4.0f;
+    }
+    return tabs;
+}
+
+void SFTunePlayerEditor::FolderTabs::scrollTo (float to)
+{
+    scroll = juce::jlimit (0.0f, juce::jmax (0.0f, layout().back().getRight() - (float) getWidth()), to);
+    repaint();
+}
+
+void SFTunePlayerEditor::FolderTabs::showSelected()
+{
+    const auto tab = layout()[(size_t) (selected.isEmpty() ? 0 : folders.indexOf (selected) + 1)];
+    float to = scroll;
+    if (tab.getRight() - to > (float) getWidth()) to = tab.getRight() - (float) getWidth();
+    if (tab.getX() < to) to = tab.getX();
+    scrollTo (to);
+}
+
+void SFTunePlayerEditor::FolderTabs::paint (juce::Graphics& g)
+{
+    const auto tabs = layout();
+    for (int i = 0; i < (int) tabs.size(); ++i)
+    {
+        const auto r = tabs[(size_t) i].translated (-scroll, 0.0f);
+        const auto name = i == 0 ? juce::String() : folders[i - 1];
+        const bool on = name == selected;
+        g.setColour (on ? Colours::accent.darker (0.35f) : Colours::panelHi);
+        g.fillRoundedRectangle (r, 4.0f);
+        if (i == dropTab) { g.setColour (Colours::accent2); g.drawRoundedRectangle (r.reduced (1.0f), 4.0f, 2.0f); }
+        auto text = r.reduced (9.0f, 0.0f);
+        g.setFont (juce::FontOptions (12.0f));
+        g.setColour (on ? Colours::text.withAlpha (0.7f) : Colours::dim);
+        const juce::String count (counts[i]);
+        g.drawText (count, text.removeFromRight ((float) count.length() * 7.0f + 1.0f), juce::Justification::centredRight, false);
+        g.setFont (juce::FontOptions (12.5f, juce::Font::bold));
+        g.setColour (Colours::text);
+        g.drawText (i == 0 ? juce::String ("All") : name, text, juce::Justification::centredLeft, true);
+    }
+    // more tabs to this side
+    const float hidden = tabs.back().getRight() - (float) getWidth() - scroll;
+    auto shade = [&] (juce::Rectangle<float> r, bool left)
+    {
+        g.setGradientFill (juce::ColourGradient::horizontal (left ? Colours::panel : Colours::panel.withAlpha (0.0f), r.getX(), left ? Colours::panel.withAlpha (0.0f) : Colours::panel, r.getRight()));
+        g.fillRect (r);
+    };
+    if (scroll > 0.5f) shade (getLocalBounds().toFloat().removeFromLeft (28.0f), true);
+    if (hidden > 0.5f) shade (getLocalBounds().toFloat().removeFromRight (28.0f), false);
+}
+
+int SFTunePlayerEditor::FolderTabs::tabAt (juce::Point<float> p) const
+{
+    const auto tabs = layout();
+    for (int i = 0; i < (int) tabs.size(); ++i)
+        if (tabs[(size_t) i].contains (p.translated (scroll, 0.0f))) return i;
+    return -1;
+}
+
+void SFTunePlayerEditor::FolderTabs::mouseDown (const juce::MouseEvent& e)
+{
+    const int i = tabAt (e.position);
+    if (i < 0) return;
+    if (! e.mods.isPopupMenu()) onSelect (i == 0 ? juce::String() : folders[i - 1]);
+    else if (i > 0) onMenu (folders[i - 1]);
+}
+
+void SFTunePlayerEditor::FolderTabs::itemDragMove (const SourceDetails& d)
+{
+    if (d.localPosition.x < 20) scrollTo (scroll - 12.0f);
+    if (d.localPosition.x > getWidth() - 20) scrollTo (scroll + 12.0f);
+    const int i = tabAt (d.localPosition.toFloat());
+    dropTab = i > 0 ? i : -1;               // "All" is not a folder
+    repaint();
+}
+
+void SFTunePlayerEditor::FolderTabs::itemDropped (const SourceDetails& d)
+{
+    dropTab = -1;
+    repaint();
+    if (const int i = tabAt (d.localPosition.toFloat()); i > 0) onDrop (folders[i - 1], draggedSlot (d.description));
+}
+
+void SFTunePlayerEditor::FolderTabs::mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails& w)
+{
+    scrollTo (scroll - (std::abs (w.deltaX) > std::abs (w.deltaY) ? w.deltaX : w.deltaY) * 250.0f);
 }
 
 void SFTunePlayerEditor::LayerChip::paint (juce::Graphics& g)
@@ -850,56 +1023,415 @@ void SFTunePlayerEditor::refreshLayers()
     if (n < layerChips.size()) addLayerButton.setBounds (layerChips[n]->getBounds());
 }
 
-void SFTunePlayerEditor::refreshSlots()
+// ============================================================================
+//  Organizer
+// ============================================================================
+static constexpr int folderTileHeight = 44, cardHeight = 46, minCardWidth = 116;
+
+juce::Rectangle<int> SFTunePlayerEditor::FolderGrid::tile (int index) const
 {
-    for (int i = 0; i < slotButtons.size(); ++i)
+    const int columns = juce::jmax (1, getWidth() / 140), w = getWidth() / columns;
+    return juce::Rectangle<int> ((index % columns) * w, (index / columns) * folderTileHeight, w, folderTileHeight).reduced (3);
+}
+
+int SFTunePlayerEditor::FolderGrid::heightFor (int width) const
+{
+    const int columns = juce::jmax (1, width / 140);
+    return ((numTiles() + columns - 1) / columns) * folderTileHeight;
+}
+
+int SFTunePlayerEditor::FolderGrid::tileAt (juce::Point<int> p) const
+{
+    for (int i = 0; i < numTiles(); ++i) if (tile (i).contains (p)) return i;
+    return -1;
+}
+
+void SFTunePlayerEditor::FolderGrid::paint (juce::Graphics& g)
+{
+    for (int i = 0; i < numTiles(); ++i)
     {
-        auto* b = slotButtons[i];
-        b->number = i % GlobalSettings::numSlots + 1;
-        b->used = proc.settings->slotUsed (i);
-        b->name = proc.settings->getSlotName (i);
-        b->active = i == activeSlot;
-        b->setTooltip (b->used ? b->name + "  (right-click: overwrite / rename / clear)" : juce::String (i < GlobalSettings::firstLayerSlot ? "Tap to save the selected sound here" : "Tap to save all layers here"));
+        const auto r = tile (i).toFloat();
+        const bool adds = i == numTiles() - 1;
+        if (adds)
+        {
+            g.setColour (Colours::dim.withAlpha (0.5f));
+            g.drawRoundedRectangle (r.reduced (0.5f), 5.0f, 1.0f);
+        }
+        else
+        {
+            g.setColour (i == selected ? Colours::accent.darker (0.35f) : Colours::panelHi);
+            g.fillRoundedRectangle (r, 5.0f);
+        }
+        if (i == hover)
+        {
+            g.setColour (Colours::accent2.withAlpha (0.18f));
+            g.fillRoundedRectangle (r, 5.0f);
+            g.setColour (Colours::accent2);
+            g.drawRoundedRectangle (r.reduced (1.0f), 5.0f, 2.0f);
+        }
+        auto text = r.reduced (10.0f, 2.0f);
+        g.setFont (juce::FontOptions (12.0f));
+        if (! adds)
+        {
+            g.setColour (i == selected ? Colours::text.withAlpha (0.7f) : Colours::dim);
+            g.drawText (juce::String (counts[i]), text.removeFromRight (26.0f), juce::Justification::centredRight, false);
+        }
+        g.setColour (adds ? Colours::dim : Colours::text);
+        g.setFont (juce::FontOptions (13.5f, i >= firstFolder && ! adds ? juce::Font::bold : juce::Font::plain));
+        g.drawFittedText (adds ? "+ New folder" : i == all ? "All" : i == unsorted ? "Unsorted" : folders[i - firstFolder],
+                          text.toNearestInt(), juce::Justification::centredLeft, 2, 0.8f);
+    }
+}
+
+void SFTunePlayerEditor::FolderGrid::mouseDown (const juce::MouseEvent& e)
+{
+    const int i = tileAt (e.getPosition());
+    if (i < 0) return;
+    if (! e.mods.isPopupMenu()) onSelect (i);
+    else if (i >= firstFolder && i < numTiles() - 1) onMenu (folders[i - firstFolder]);
+}
+
+void SFTunePlayerEditor::FolderGrid::itemDragMove (const SourceDetails& d)
+{
+    const int i = tileAt (d.localPosition);
+    hover = i == all ? -1 : i;
+    repaint();
+    if (auto* view = findParentComponentOfClass<juce::Viewport>())
+    {
+        const auto p = view->getLocalPoint (this, d.localPosition);
+        view->autoScroll (p.x, p.y, 24, 8);
+    }
+}
+
+void SFTunePlayerEditor::FolderGrid::itemDropped (const SourceDetails& d)
+{
+    hover = -1;
+    repaint();
+    if (const int i = tileAt (d.localPosition); i >= 0) onDrop (i, draggedSlot (d.description));
+}
+
+SFTunePlayerEditor::Organizer::Organizer()
+{
+    for (auto* b : { &saveSingle, &saveLayers, &close }) addAndMakeVisible (*b);
+    saveSingle.setTooltip ("One tap: the selected sound goes into the folder that is open here");
+    saveLayers.setTooltip ("One tap: all layers together go into the folder that is open here");
+    gridView.setViewedComponent (&grid, false);
+    cardView.setViewedComponent (&cards, false);
+    for (auto* v : { &gridView, &cardView })
+    {
+        addAndMakeVisible (*v);
+        v->setScrollBarsShown (true, false);
+        v->setScrollBarThickness (8);
+    }
+}
+
+void SFTunePlayerEditor::Organizer::layoutCards()
+{
+    const int gridW = gridView.getMaximumVisibleWidth();
+    grid.setSize (gridW, juce::jmax (grid.heightFor (gridW), gridView.getMaximumVisibleHeight()));
+    const int w = cardView.getWidth() - 10, columns = juce::jmax (1, w / minCardWidth), cardW = w / columns;
+    cards.setSize (w, juce::jmax (1, (numCards + columns - 1) / columns * cardHeight));
+    for (int i = 0; i < cardButtons.size(); ++i)
+    {
+        cardButtons[i]->setVisible (i < numCards);
+        cardButtons[i]->setBounds (juce::Rectangle<int> ((i % columns) * cardW, (i / columns) * cardHeight, cardW, cardHeight).reduced (2));
+    }
+}
+
+void SFTunePlayerEditor::Organizer::resized()
+{
+    auto r = getLocalBounds().reduced (10, 8);
+    auto top = r.removeFromTop (26);
+    close.setBounds (top.removeFromRight (64));
+    top.removeFromRight (6);
+    saveLayers.setBounds (top.removeFromRight (128));
+    top.removeFromRight (6);
+    saveSingle.setBounds (top.removeFromRight (136));
+    r.removeFromTop (28);
+    gridView.setBounds (r.removeFromLeft (r.getWidth() * 44 / 100));
+    r.removeFromLeft (12);
+    cardView.setBounds (r);
+    layoutCards();
+}
+
+void SFTunePlayerEditor::Organizer::paint (juce::Graphics& g)
+{
+    g.setColour (Colours::bg);
+    g.fillAll();
+    g.setColour (Colours::panel);
+    g.fillRoundedRectangle (getLocalBounds().toFloat(), 7.0f);
+    g.setColour (Colours::accent);
+    g.drawRoundedRectangle (getLocalBounds().toFloat().reduced (0.5f), 7.0f, 1.0f);
+    g.setColour (Colours::text);
+    g.setFont (juce::FontOptions (15.0f, juce::Font::bold));
+    g.drawText ("Organize presets", 14, 8, 200, 26, juce::Justification::centredLeft);
+    g.setColour (Colours::dim);
+    g.setFont (juce::FontOptions (12.0f));
+    g.drawText ("FOLDERS", gridView.getX() + 4, gridView.getY() - 22, gridView.getWidth(), 18, juce::Justification::centredLeft);
+    g.drawText (numCards > 0 ? "Drag a preset onto a folder" : "Nothing in here yet", cardView.getX() + 4, cardView.getY() - 22, cardView.getWidth(), 18, juce::Justification::centredLeft);
+}
+
+void SFTunePlayerEditor::wireSlotButton (SlotButton& b)
+{
+    b.onRightClick = [this, &b] { slotMenu (b.slot); };
+    b.onStar = [this, &b] { proc.changeSettings ([&] { proc.settings->toggleSlotFavourite (b.slot); }); refreshSlots(); };
+}
+
+void SFTunePlayerEditor::refreshOrganizer()
+{
+    if (! organizer.isVisible()) return;
+    auto& st = *proc.settings;
+    auto& grid = organizer.grid;
+    const auto open = grid.selected >= FolderGrid::firstFolder ? grid.folders[grid.selected - FolderGrid::firstFolder] : juce::String();
+    grid.folders = st.getPresetFolders();
+    if (grid.selected >= FolderGrid::firstFolder)               // the list may have changed around the open folder
+        grid.selected = grid.folders.contains (open) ? FolderGrid::firstFolder + grid.folders.indexOf (open) : (int) FolderGrid::unsorted;
+
+    grid.counts.clearQuick();
+    grid.counts.insertMultiple (0, 0, FolderGrid::firstFolder + grid.folders.size());
+    int n = 0;
+    for (int slot : st.usedSlots())
+    {
+        const auto folder = st.getSlotFolder (slot);
+        const int tile = folder.isEmpty() ? (int) FolderGrid::unsorted : FolderGrid::firstFolder + grid.folders.indexOf (folder);
+        ++grid.counts.getReference (FolderGrid::all);
+        ++grid.counts.getReference (tile);
+        if (grid.selected != FolderGrid::all && grid.selected != tile) continue;
+
+        if (n == organizer.cardButtons.size())
+        {
+            auto* added = organizer.cardButtons.add (new SlotButton());
+            organizer.cards.addChildComponent (added);
+            wireSlotButton (*added);
+            added->onClick = [this, added] { if (! added->dragged) slotClicked (added->slot); };
+        }
+        auto* b = organizer.cardButtons[n++];
+        b->slot = slot;
+        b->number = n;
+        b->name = st.getSlotName (slot);
+        b->starred = st.isSlotFavourite (slot);
+        b->active = slot == activeSlot;
+        b->folder = GlobalSettings::isLayerSlot (slot) ? "layers" : "";
+        if (grid.selected == FolderGrid::all && folder.isNotEmpty()) b->folder = folder;
+        b->setTooltip (b->name + "  (drag onto a folder / right-click for more)");
         b->repaint();
     }
+    organizer.numCards = n;
+    organizer.layoutCards();
+    grid.repaint();
+    organizer.repaint();
+}
+
+void SFTunePlayerEditor::moveToFolder (int slot, const juce::String& folder)
+{
+    if (! proc.settings->slotUsed (slot)) return;
+    proc.changeSettings ([&] { proc.settings->setSlotFolder (slot, folder); });
+    showMessage (proc.settings->getSlotName (slot) + (folder.isEmpty() ? juce::String (" is no longer in a folder") : " moved to \"" + folder + "\""), false);
+    refreshSlots();
+}
+
+void SFTunePlayerEditor::refreshSlots()
+{
+    auto& st = *proc.settings;
+    folderTabs.folders = st.getPresetFolders();
+    if (! folderTabs.folders.contains (folderTabs.selected)) folderTabs.selected = {};
+    const auto shown = folderTabs.selected;
+
+    juce::StringArray words;
+    words.addTokens (slotSearch.getText().toLowerCase(), " ", "");
+    words.removeEmptyStrings();
+    const bool favouritesOnly = slotFavOnlyToggle.getToggleState(), filtering = favouritesOnly || ! words.isEmpty();
+
+    folderTabs.counts.clearQuick();
+    folderTabs.counts.insertMultiple (0, 0, folderTabs.folders.size() + 1);
+    std::vector<int> visible[2];
+    for (int slot : st.usedSlots())
+    {
+        const auto folder = st.getSlotFolder (slot);
+        ++folderTabs.counts.getReference (0);
+        if (const int f = folderTabs.folders.indexOf (folder); f >= 0) ++folderTabs.counts.getReference (f + 1);
+
+        if (favouritesOnly && ! st.isSlotFavourite (slot)) continue;
+        if (words.isEmpty() && shown.isNotEmpty() && folder != shown) continue;     // a search looks in all folders
+        const auto text = (st.getSlotName (slot) + " " + folder).toLowerCase();
+        bool match = true;
+        for (auto& word : words) match = match && text.contains (word);
+        if (match) visible[GlobalSettings::isLayerSlot (slot) ? 1 : 0].push_back (slot);
+    }
+    folderTabs.scrollTo (folderTabs.scroll);
+
+    for (int kind = 0; kind < 2; ++kind)
+    {
+        const int count = (int) visible[kind].size();
+        slotPages[kind] = juce::jmax (1, (count + (filtering ? 0 : 1) + slotsPerRow - 1) / slotsPerRow);    // + 1: the save button
+        slotPage[kind] = juce::jlimit (0, slotPages[kind] - 1, slotPage[kind]);
+        for (int i = 0; i < slotsPerRow; ++i)
+        {
+            auto* b = slotButtons[kind * slotsPerRow + i];
+            const int index = slotPage[kind] * slotsPerRow + i;
+            b->setVisible (index < count || (index == count && ! filtering));
+            b->slot = index < count ? visible[kind][(size_t) index] : -1;
+            b->number = index + 1;
+            b->active = b->slot >= 0 && b->slot == activeSlot;
+            if (b->slot >= 0)
+            {
+                b->name = st.getSlotName (b->slot);
+                b->starred = st.isSlotFavourite (b->slot);
+                const auto folder = st.getSlotFolder (b->slot);
+                b->folder = folder == shown && words.isEmpty() ? juce::String() : folder;
+                b->setTooltip (b->name + "  (right-click: move to a folder / rename / overwrite / delete)");
+            }
+            else b->setTooltip (juce::String (kind == 0 ? "Save the selected sound" : "Save all layers together") + (shown.isNotEmpty() ? " in \"" + shown + "\"" : juce::String()));
+            b->repaint();
+        }
+        const bool paged = slotPages[kind] > 1;
+        for (int next = 0; next < 2; ++next)
+        {
+            pageButtons[kind][next].setVisible (paged);
+            pageButtons[kind][next].setEnabled (next == 1 ? slotPage[kind] < slotPages[kind] - 1 : slotPage[kind] > 0);
+        }
+        pageLabels[kind].setVisible (paged);
+        pageLabels[kind].setText (juce::String (slotPage[kind] + 1) + " / " + juce::String (slotPages[kind]), juce::dontSendNotification);
+    }
+    refreshOrganizer();
+}
+
+void SFTunePlayerEditor::turnPage (bool layered, int delta)
+{
+    slotPage[layered ? 1 : 0] += delta;         // refreshSlots() keeps it in range
+    refreshSlots();
 }
 
 void SFTunePlayerEditor::slotClicked (int slot)
 {
-    if (proc.settings->slotUsed (slot)) { proc.addUndoStep(); proc.recallQuickPreset (slot); }
-    else                                proc.changeSettings ([&] { proc.saveQuickPreset (slot); });
+    proc.addUndoStep();
+    proc.recallQuickPreset (slot);
+    activeSlot = slot;
+    refreshSlots();
+}
+
+void SFTunePlayerEditor::saveNewSlot (bool layered, const juce::String& folder)
+{
+    bool anySound = false;
+    for (int i = 0; i < proc.getNumLayers(); ++i)
+        anySound = anySound || (proc.getLayerFile (i) != juce::File() && (layered || i == proc.getActiveLayer()));
+    if (! anySound) { showMessage ("Pick a sound first, then save it", true); return; }
+
+    const int slot = proc.settings->newSlot (layered);
+    proc.changeSettings ([&]
+    {
+        proc.saveQuickPreset (slot);
+        proc.settings->setSlotFolder (slot, folder);
+    });
     activeSlot = slot;
     refreshSlots();
 }
 
 void SFTunePlayerEditor::slotMenu (int slot)
 {
+    auto& st = *proc.settings;
+    const bool layered = GlobalSettings::isLayerSlot (slot);
+    const auto folders = st.getPresetFolders();
+    const auto current = st.getSlotFolder (slot);
+
+    juce::PopupMenu move;
+    move.addItem (100, "No folder", true, current.isEmpty());
+    for (int i = 0; i < folders.size(); ++i) move.addItem (101 + i, folders[i], true, folders[i] == current);
+    move.addSeparator();
+    move.addItem (5, "New folder...");
+
     juce::PopupMenu m;
-    const bool used = proc.settings->slotUsed (slot);
-    const bool layered = slot >= GlobalSettings::firstLayerSlot;
-    m.addSectionHeader ((layered ? "Layer preset " : "Single preset ") + juce::String (slot % GlobalSettings::numSlots + 1));
-    m.addItem (1, juce::String (used ? "Overwrite with " : "Save ") + (layered ? "all layers" : "the selected sound") + (used ? "" : " here"));
-    m.addItem (2, "Rename...", used);
-    m.addItem (3, "Clear", used);
-    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (slotButtons[slot]),
-                     [this, slot] (int r)
+    m.addSectionHeader (st.getSlotName (slot));
+    m.addItem (4, "Favorite", true, st.isSlotFavourite (slot));
+    m.addSubMenu ("Move to folder", move);
+    m.addSeparator();
+    m.addItem (2, "Rename...");
+    m.addItem (1, juce::String ("Overwrite with ") + (layered ? "all layers" : "the selected sound"));
+    m.addItem (3, "Delete");
+    m.showMenuAsync (juce::PopupMenu::Options().withMousePosition(),
+                     [safe = juce::Component::SafePointer<SFTunePlayerEditor> (this), slot, folders] (int r)
     {
-        if (r == 1) { proc.changeSettings ([&] { proc.saveQuickPreset (slot); }); activeSlot = slot; refreshSlots(); }
-        if (r == 2) renameSlot (slot);
-        if (r == 3) { proc.changeSettings ([&] { proc.settings->clearSlot (slot); }); if (activeSlot == slot) activeSlot = -1; refreshSlots(); }
+        if (safe == nullptr || r == 0) return;
+        auto& p = safe->proc;
+        if (! p.settings->slotUsed (slot)) return;          // deleted meanwhile in another window
+        if (r == 1) { p.changeSettings ([&] { p.saveQuickPreset (slot); }); safe->activeSlot = slot; }
+        if (r == 2) safe->askForText ("Rename preset", p.settings->getSlotName (slot), [&p, slot] (const juce::String& name)
+                                      { if (name.isNotEmpty()) p.changeSettings ([&] { p.settings->renameSlot (slot, name); }); });
+        if (r == 3) { p.changeSettings ([&] { p.settings->clearSlot (slot); }); if (safe->activeSlot == slot) safe->activeSlot = -1; }
+        if (r == 4) p.changeSettings ([&] { p.settings->toggleSlotFavourite (slot); });
+        if (r == 5) safe->newFolder (slot);
+        if (r >= 100) p.changeSettings ([&] { p.settings->setSlotFolder (slot, r == 100 ? juce::String() : folders[r - 101]); });
+        safe->refreshSlots();
     });
 }
 
-void SFTunePlayerEditor::renameSlot (int slot)
+void SFTunePlayerEditor::showFolder (const juce::String& name)
 {
-    auto* w = new juce::AlertWindow ("Rename preset " + juce::String (slot % GlobalSettings::numSlots + 1), {}, juce::MessageBoxIconType::NoIcon, this);
-    w->addTextEditor ("name", proc.settings->getSlotName (slot));
+    folderTabs.selected = name;
+    proc.settings->setShownFolder (name);
+    slotSearch.setText ({}, juce::dontSendNotification);
+    slotPage[0] = slotPage[1] = 0;
+    refreshSlots();
+    folderTabs.showSelected();
+}
+
+void SFTunePlayerEditor::newFolder (int slotToMove)
+{
+    askForText ("New preset folder", {}, [this, slotToMove] (const juce::String& text)
+    {
+        const auto name = GlobalSettings::cleanFolderName (text);
+        if (name.isEmpty()) return;
+        proc.changeSettings ([&]
+        {
+            proc.settings->addPresetFolder (name);          // an existing folder of that name is used as it is
+            if (slotToMove >= 0) proc.settings->setSlotFolder (slotToMove, name);
+        });
+        if (slotToMove < 0 && ! organizer.isVisible()) showFolder (name);      // while sorting, stay where the presets are
+    });
+}
+
+void SFTunePlayerEditor::folderMenu (const juce::String& name)
+{
+    juce::PopupMenu m;
+    m.addSectionHeader (name);
+    m.addItem (1, "Rename...");
+    m.addItem (2, "Delete folder (its presets stay under \"All\")");
+    m.showMenuAsync (juce::PopupMenu::Options().withMousePosition(), [safe = juce::Component::SafePointer<SFTunePlayerEditor> (this), name] (int r)
+    {
+        if (safe == nullptr) return;
+        auto& p = safe->proc;
+        if (r == 1) safe->askForText ("Rename folder", name, [ed = safe.getComponent(), name] (const juce::String& text)
+        {
+            bool done = false;
+            ed->proc.changeSettings ([&] { done = ed->proc.settings->renamePresetFolder (name, text); });
+            const auto clean = GlobalSettings::cleanFolderName (text);
+            auto& grid = ed->organizer.grid;
+            if (done && ed->organizer.isVisible())
+            {
+                const int i = grid.folders.indexOf (name);
+                const bool wasOpen = i >= 0 && grid.selected == FolderGrid::firstFolder + i;
+                grid.folders = ed->proc.settings->getPresetFolders();
+                if (wasOpen) grid.selected = FolderGrid::firstFolder + grid.folders.indexOf (clean);
+                if (ed->folderTabs.selected == name) ed->folderTabs.selected = clean;
+            }
+            else if (done) ed->showFolder (clean);
+            else if (text != name) ed->showMessage ("There is already a folder with that name", true);
+        });
+        if (r == 2) { p.changeSettings ([&] { p.settings->removePresetFolder (name); }); safe->refreshSlots(); }
+    });
+}
+
+void SFTunePlayerEditor::askForText (const juce::String& title, const juce::String& initial, std::function<void (const juce::String&)> onOk)
+{
+    auto* w = new juce::AlertWindow (title, {}, juce::MessageBoxIconType::NoIcon, this);
+    w->addTextEditor ("name", initial);
     w->addButton ("OK", 1, juce::KeyPress (juce::KeyPress::returnKey));
     w->addButton ("Cancel", 0, juce::KeyPress (juce::KeyPress::escapeKey));
-    w->enterModalState (true, juce::ModalCallbackFunction::create ([this, slot, w] (int r)
+    w->enterModalState (true, juce::ModalCallbackFunction::create ([safe = juce::Component::SafePointer<SFTunePlayerEditor> (this), w, onOk] (int r)
     {
-        if (r == 1) proc.changeSettings ([&] { proc.settings->renameSlot (slot, w->getTextEditorContents ("name").trim()); });
-        refreshSlots();
+        if (safe == nullptr) return;
+        if (r == 1) onOk (w->getTextEditorContents ("name").trim());
+        safe->refreshSlots();
     }), true);
 }
 
@@ -1140,23 +1672,42 @@ void SFTunePlayerEditor::resized()
         refreshLayers();
     }
 
-    slotPanel = right.removeFromTop (138);
+    slotPanel = right.removeFromTop (164);
     {
         auto r = slotPanel.reduced (10, 6);
+        auto bar = r.removeFromTop (24);
+        r.removeFromTop (4);
+        organizeButton.setBounds (bar.removeFromRight (78));
+        bar.removeFromRight (6);
+        slotSearch.setBounds (bar.removeFromRight (104));
+        bar.removeFromRight (6);
+        slotFavOnlyToggle.setBounds (bar.removeFromRight (122));
+        bar.removeFromRight (4);
+        newFolderButton.setBounds (bar.removeFromRight (68));
+        bar.removeFromRight (6);
+        folderTabs.setBounds (bar);
+        folderTabs.scrollTo (folderTabs.scroll);
         const int rowH = (r.getHeight() - 4) / 2;
         auto single = r.removeFromTop (rowH);
         r.removeFromTop (4);
         auto layered = r;
-        slotHeader.setBounds (single.removeFromTop (18));
-        layerSlotHeader.setBounds (layered.removeFromTop (18));
-        const int w = r.getWidth() / GlobalSettings::numSlots;
+        for (int kind = 0; kind < 2; ++kind)
+        {
+            auto header = (kind == 0 ? single : layered).removeFromTop (18);
+            pageButtons[kind][1].setBounds (header.removeFromRight (26).reduced (0, 1));
+            pageLabels[kind].setBounds (header.removeFromRight (44));
+            pageButtons[kind][0].setBounds (header.removeFromRight (26).reduced (0, 1));
+            (kind == 0 ? slotHeader : layerSlotHeader).setBounds (header);
+        }
+        const int w = r.getWidth() / slotsPerRow;
         for (int i = 0; i < slotButtons.size(); ++i)
-            slotButtons[i]->setBounds ((i < GlobalSettings::firstLayerSlot ? single : layered).removeFromLeft (w).reduced (2, 1));
+            slotButtons[i]->setBounds ((i < slotsPerRow ? single : layered).removeFromLeft (w).reduced (2, 1));
     }
     right.removeFromTop (8);
 
     statusLabel.setBounds (right.removeFromBottom (22));
     right.removeFromBottom (6);
+    organizer.setBounds (right.withTop (slotPanel.getY()));
 
     const int panelH = (right.getHeight() - 8) * 53 / 100;
     auto top = right.removeFromTop (panelH);
@@ -1194,13 +1745,15 @@ void SFTunePlayerEditor::resized()
         place (knobs, { &voices, &glide });
         r.removeFromLeft (8);
         r = r.withSizeKeepingCentre (r.getWidth(), juce::jmin (r.getHeight(), 140));
-        glideModeLabel.setBounds (r.removeFromTop (18));
-        glideModeBox.setBounds (r.removeFromTop (26));
-        r.removeFromTop (8);
-        glideCurveLabel.setBounds (r.removeFromTop (18));
-        glideCurveBox.setBounds (r.removeFromTop (26));
-        r.removeFromTop (8);
-        perOctaveToggle.setBounds (r.removeFromTop (24));
+        const bool tight = r.getHeight() < 128;             // small window
+        const int labelH = tight ? 14 : 18, boxH = tight ? 22 : 26, gap = tight ? 3 : 8;
+        glideModeLabel.setBounds (r.removeFromTop (labelH));
+        glideModeBox.setBounds (r.removeFromTop (boxH));
+        r.removeFromTop (gap);
+        glideCurveLabel.setBounds (r.removeFromTop (labelH));
+        glideCurveBox.setBounds (r.removeFromTop (boxH));
+        r.removeFromTop (gap);
+        perOctaveToggle.setBounds (r.removeFromTop (tight ? 22 : 24));
     }
     {
         auto r = arpPanel.reduced (10, 8);

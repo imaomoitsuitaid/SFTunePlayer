@@ -27,6 +27,20 @@ int main (int argc, char** argv)
         sp->setBrowseFolder (juce::File (argv[1]));
     std::unique_ptr<juce::AudioProcessorEditor> ed (p->createEditor());
     for (int i = 0; i < 20; ++i) juce::MessageManager::getInstance()->runDispatchLoopUntil (50);
+    if (const int until = juce::SystemStats::getEnvironmentVariable ("SFTP_ONSCREEN_MS", "0").getIntValue(); until > 0)
+    {
+        // on screen for a while instead of the tests, for trying things with a real mouse (use a throw-away HOME)
+        auto* sp = dynamic_cast<SFTunePlayerProcessor*> (proc);
+        for (auto* n : { "Drums", "Strings", "Organ", "Vocal", "8bit", "Noise", "FX", "Lead", "Pluck", "Piano", "Synth Pad" }) sp->settings->addPresetFolder (n);
+        for (int slot : { 0, 1, 2, 3, 4, 8, 9 }) { sp->saveQuickPreset (slot); sp->settings->renameSlot (slot, "Sound " + juce::String (slot)); }
+        ed->addToDesktop (0); ed->setTopLeftPosition (0, 0); ed->setVisible (true); ed->toFront (true);
+        for (auto* c : ed->getChildren()) if (auto* b = dynamic_cast<juce::Button*> (c)) if (b->getButtonText() == "Organize...") b->onClick();
+        for (int t = 0; t < until; t += 50) juce::MessageManager::getInstance()->runDispatchLoopUntil (50);
+        for (int i : sp->settings->usedSlots())
+            std::printf ("slot %d: %s [%s]\n", i, sp->settings->getSlotName (i).toRawUTF8(), sp->settings->getSlotFolder (i).toRawUTF8());
+        ed.reset();
+        return 0;
+    }
     if (argc > 3)
     {
         // simulate: type in search + pick glide settings, then snapshot again
@@ -193,7 +207,7 @@ int main (int argc, char** argv)
 
             // search covers the presets inside every SF2
             juce::TextEditor* search = nullptr;
-            for (auto* c : ed->getChildren()) if (auto* te = dynamic_cast<juce::TextEditor*> (c)) search = te;
+            for (auto* c : ed->getChildren()) if (auto* te = dynamic_cast<juce::TextEditor*> (c)) if (te->getTooltip().isEmpty()) search = te;
             auto type = [&] (const char* t) { search->setText (t, true); pump (150); };
             auto hits = [&] { return lib->getListBoxModel()->getNumRows(); };
             auto settle = [&] { pump (50); for (int k = 0; k < 40 && sp->isLoading(); ++k) pump (25); pump (150); };
@@ -361,7 +375,7 @@ int main (int argc, char** argv)
 
             // presets: single sounds and layered sounds are separate
             sp->saveQuickPreset (2);
-            sp->saveQuickPreset (GlobalSettings::firstLayerSlot);
+            sp->saveQuickPreset (8);
             ok (sp->settings->slotUsed (2) && sp->settings->slotUsed (8) && ! sp->settings->slotUsed (9) && ! sp->settings->getSlotXml (2).contains ("LAYERS"), "single and layer presets are stored separately");
             std::printf ("         names: '%s' / '%s'\n", sp->settings->getSlotName (2).toRawUTF8(), sp->settings->getSlotName (8).toRawUTF8());
             juce::MemoryBlock project; sp->getStateInformation (project);
@@ -518,6 +532,114 @@ int main (int argc, char** argv)
                 sp->recallQuickPreset (8); settle(); sp->addLayer(); sp->setLayerMuted (1, true); pump (200);
             }
 
+            // folders and stars for the user's own presets
+            {
+                auto& st = *sp->settings;
+                const juce::ModifierKeys ctrl (juce::ModifierKeys::ctrlModifier);
+                auto undoKey = [&] { ed->keyPressed (juce::KeyPress ('z', ctrl, 0)); settle(); };
+                auto shownSlots = [&] { std::vector<juce::TextButton*> v; for (auto* c : ed->getChildren()) if (auto* b = dynamic_cast<juce::TextButton*> (c)) if (b->isVisible() && b->getTooltip().contains ("(right-click")) v.push_back (b); return v; };
+                auto saveButton = [&] (const char* tip) -> juce::Button* { for (auto* c : ed->getChildren()) if (auto* b = dynamic_cast<juce::Button*> (c)) if (b->isVisible() && b->getTooltip().startsWith (tip)) return b; return nullptr; };
+                auto button = [&] (const juce::String& t) -> juce::Button* { for (auto* c : ed->getChildren()) if (auto* b = dynamic_cast<juce::Button*> (c)) if (b->isVisible() && b->getButtonText() == t) return b; return nullptr; };
+                juce::Component* tabs = nullptr;
+                for (auto* c : ed->getChildren()) if (auto* t = dynamic_cast<juce::SettableTooltipClient*> (c)) if (t->getTooltip().startsWith ("Folders for")) tabs = c;
+                auto mouse = [&] (juce::Component* c, juce::Point<float> pos)
+                {
+                    c->mouseDown ({ juce::Desktop::getInstance().getMainMouseSource(), pos, juce::ModifierKeys::leftButtonModifier, 1.0f, 0, 0, 0, 0, c, c,
+                                    juce::Time::getCurrentTime(), pos, juce::Time::getCurrentTime(), 1, false });
+                    pump (100);
+                };
+                juce::TextEditor* search = nullptr;
+                for (auto* c : ed->getChildren()) if (auto* t = dynamic_cast<juce::TextEditor*> (c)) if (t->getTooltip().startsWith ("Looks in all")) search = t;
+
+                sp->recallQuickPreset (8); settle();
+                const auto oldSlots = st.usedSlots();
+                ok (oldSlots == std::vector<int> { 0, 1, 2, 8 } && shownSlots().size() == 4 && st.getPresetFolders().isEmpty(), "presets from before folders existed are all there");
+                sp->changeSettings ([&] { st.addPresetFolder ("Pads"); });
+                sp->changeSettings ([&] { st.addPresetFolder ("Bass"); st.setSlotFolder (1, "Bass"); });
+                ok (! st.addPresetFolder (" Bass ") && ! st.addPresetFolder ("  ") && st.getPresetFolders() == juce::StringArray { "Bass", "Pads" }, "folders: sorted, no doubles, no empty names");
+                pump (100);
+                mouse (tabs, { 70.0f, 8.0f });
+                ok (st.getShownFolder() == "Bass" && shownSlots().size() == 1, "a click on a folder shows only what is in it");
+                for (int i = 0; i < 12; ++i) { if (saveButton ("Save the selected") == nullptr) button (">")->onClick(); saveButton ("Save the selected")->onClick(); pump (30); }
+                saveButton ("Save all layers")->onClick(); pump (50);
+                int inBass = 0; bool kinds = true;
+                for (int i : st.usedSlots()) if (st.getSlotFolder (i) == "Bass") { ++inBass; kinds = kinds && st.getSlotXml (i).contains ("<LAYERS") == GlobalSettings::isLayerSlot (i); }
+                ok (inBass == 14 && kinds && st.usedSlots().size() == 17, "more than 8 presets; new ones go into the shown folder");
+                button ("<")->onClick();
+                ok (shownSlots().size() == 9 && button (">") != nullptr, "first page: 8 singles, 1 layer preset");
+                auto* first = shownSlots()[0];
+                mouse (first, { (float) first->getWidth() - 10.0f, 9.0f });
+                ok (st.isSlotFavourite (1) && sp->canUndo(), "a click on the star makes a preset a favorite");
+                undoKey(); ok (! st.isSlotFavourite (1), "Ctrl+Z takes the star back");
+                mouse (first, { (float) first->getWidth() - 10.0f, 9.0f });
+                sp->changeSettings ([&] { st.toggleSlotFavourite (8); });
+                juce::ToggleButton* favs = nullptr;
+                for (auto* c : ed->getChildren()) if (auto* t = dynamic_cast<juce::ToggleButton*> (c)) if (t->getButtonText() == "Favorites only" && t->getX() > ed->getWidth() / 2) favs = t;
+                favs->setToggleState (true, juce::dontSendNotification); favs->onClick();
+                ok (shownSlots().size() == 1 && saveButton ("Save the selected") == nullptr, "favorites only, inside the folder");
+                mouse (tabs, { 10.0f, 8.0f });
+                ok (shownSlots().size() == 2, "favorites only, in all folders");
+                favs->setToggleState (false, juce::dontSendNotification); favs->onClick();
+                st.renameSlot (2, "Warm Organ"); pump (100);
+                search->setText ("orG WARM", juce::sendNotificationSync); pump (50);
+                ok (shownSlots().size() == 1 && shownSlots()[0]->getTooltip().startsWith ("Warm Organ"), "search in the presets");
+                search->setText ({}, juce::sendNotificationSync); pump (50);
+
+                bool renamed = false;
+                sp->changeSettings ([&] { renamed = st.renamePresetFolder ("Bass", "Low"); });
+                int inLow = 0; for (int i : st.usedSlots()) if (st.getSlotFolder (i) == "Low") ++inLow;
+                ok (renamed && inLow == 14 && ! st.renamePresetFolder ("Low", "Pads"), "renaming a folder takes its presets along");
+                sp->changeSettings ([&] { st.removePresetFolder ("Low"); });
+                ok (st.usedSlots().size() == 17 && st.getSlotFolder (1).isEmpty() && st.getPresetFolders().size() == 1, "deleting a folder keeps its presets");
+                undoKey(); inLow = 0; for (int i : st.usedSlots()) if (st.getSlotFolder (i) == "Low") ++inLow;
+                ok (inLow == 14 && st.getPresetFolders().size() == 2, "Ctrl+Z brings the folder back");
+                const int last = st.usedSlots().back();
+                sp->changeSettings ([&] { st.clearSlot (last); });
+                ok (! st.slotUsed (last), "preset deleted");
+                undoKey(); ok (st.slotUsed (last) && st.getSlotFolder (last) == "Low", "Ctrl+Z brings a deleted preset back into its folder");
+                {
+                    GlobalSettings other;       // as after a restart (the file is written half a second after a change)
+                    pump (900);
+                    GlobalSettings reread;
+                    ok (reread.usedSlots() == st.usedSlots() && reread.getPresetFolders() == st.getPresetFolders() && reread.isSlotFavourite (1) && reread.getSlotFolder (1) == "Low", "folders and stars survive a restart");
+                }
+                // sorting in the organizer
+                {
+                    using Details = juce::DragAndDropTarget::SourceDetails;
+                    button ("Organize...")->onClick(); pump (50);
+                    juce::Component* organizer = nullptr;
+                    for (auto* c : ed->getChildren()) for (auto* d : c->getChildren()) if (auto* b = dynamic_cast<juce::Button*> (d)) if (b->getButtonText() == "+ Save this sound") organizer = c;
+                    juce::DragAndDropTarget* grid = nullptr; juce::Component* cards = nullptr;
+                    for (auto* c : organizer->getChildren()) if (auto* v = dynamic_cast<juce::Viewport*> (c))
+                    { if (auto* t = dynamic_cast<juce::DragAndDropTarget*> (v->getViewedComponent())) grid = t; else cards = v->getViewedComponent(); }
+                    auto* gridC = dynamic_cast<juce::Component*> (grid);
+                    auto numCards = [&] { int n = 0; for (auto* c : cards->getChildren()) if (c->isVisible()) ++n; return n; };
+                    const int unsorted = numCards();
+                    for (auto* d : organizer->getChildren()) if (auto* b = dynamic_cast<juce::Button*> (d)) if (b->getButtonText() == "+ Save this sound") b->onClick();
+                    const int added = [&] { int n = 0; for (int i : st.usedSlots()) if (! GlobalSettings::isLayerSlot (i)) n = i; return n; }();
+                    ok (numCards() == unsorted + 1 && st.getSlotFolder (added).isEmpty(), "organizer: one tap saves the sound as unsorted");
+                    auto drop = [&] (int column, int row)       // tiles: All, Unsorted / Low, Pads / + New folder
+                    {
+                        Details d ("SF Tune preset " + juce::String (added), cards->getChildComponent (0), { gridC->getWidth() / 4 * (1 + 2 * column), 22 + 44 * row });
+                        if (grid->isInterestedInDragSource (d)) { grid->itemDragMove (d); grid->itemDropped (d); }
+                        pump (50);
+                    };
+                    drop (1, 1); ok (st.getSlotFolder (added) == "Pads" && numCards() == unsorted, "dropped on a folder: moved there");
+                    drop (0, 0); ok (st.getSlotFolder (added) == "Pads", "dropped on 'All': nothing happens");
+                    drop (1, 0); ok (st.getSlotFolder (added).isEmpty() && numCards() == unsorted + 1, "dropped on 'Unsorted': out of the folder");
+                    undoKey(); ok (st.getSlotFolder (added) == "Pads", "Ctrl+Z puts it back");
+                    mouse (gridC, { (float) gridC->getWidth() * 0.75f, 66.0f });
+                    ok (numCards() == 1, "a click on a folder tile opens it");
+                    for (auto* d : organizer->getChildren()) if (auto* b = dynamic_cast<juce::Button*> (d)) if (b->getButtonText() == "Close") b->onClick();
+                    ok (! organizer->isVisible(), "organizer closes");
+                }
+                sp->recallQuickPreset (st.usedSlots()[5]); settle();
+                ok (sp->getSoundFile() != juce::File(), "a preset beyond the old 8 can be recalled");
+                for (int i : std::vector<int> (st.usedSlots())) if (i > 8 && i % 3 == 0) st.setSlotFolder (i, "Pads");
+                st.addPresetFolder (juce::CharPointer_UTF8 ("\xe3\x82\xaa\xe3\x83\xab\xe3\x82\xac\xe3\x83\xb3"));
+                pump (200);
+            }
+
             // arpeggiator inside the plug-in: host tempo and position, presets leave it alone, projects keep it
             {
                 struct Head : juce::AudioPlayHead
@@ -527,7 +649,9 @@ int main (int argc, char** argv)
                     { PositionInfo i; i.setBpm (60.0); i.setPpqPosition (ppq); i.setIsPlaying (true); return i; }
                 } head;
                 const auto before = sp->apvts.copyState();
+                while (sp->getNumLayers() > 1) sp->removeLayer (1);
                 sp->recallQuickPreset (0); settle();
+                sp->resetTuning(); set ("voices", 8); set ("glideTime", 0);      // the preset has 19-EDO and Mono
                 set ("octave", 0); set ("gain", 0); set ("attack", 0.001f); set ("release", 0.01f); set ("sustain", 1);
                 set ("arpOn", 1); set ("arpMode", 2); set ("arpRate", 5); set ("arpLength", 0.4f); pump (50);     // up + down, 1/4 = 1 s at 60 bpm
                 sp->setPlayHead (&head);
