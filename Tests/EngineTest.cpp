@@ -433,6 +433,87 @@ int main (int argc, char** argv)
         }
     }
 
+    // ---------------- Hanging notes ----------------
+    {
+        using MM = juce::MidiMessage;
+        juce::String e1;
+        auto bank = SoundBankLoader::load (dir.getChildFile ("sine.sf2"), e1);
+        auto settle = [&] (SynthEngine& s, juce::MidiBuffer m, double seconds)
+        {
+            juce::AudioBuffer<float> b (2, 256);
+            for (int i = 0; i < (int) (seconds * sr / 256); ++i) { s.render (b, m); m.clear(); }
+        };
+        auto send = [] (std::initializer_list<MM> ms) { juce::MidiBuffer b; for (auto& m : ms) b.addEvent (m, 0); return b; };
+        auto key = [] (int ch, int n) { return MM::noteOn (ch, n, (juce::uint8) 100); };
+        EngineParams q; q.attack = 0.001f; q.release = 0.02f; q.sustain = 1.0f;
+        {
+            auto mono = q; mono.maxPoly = 1;
+            SynthEngine s; s.prepare (sr); s.setBank (bank, 0); s.setParams (mono);
+            settle (s, send ({ key (16, 60) }), 0.1);               // preview sound
+            settle (s, send ({ key (1, 64) }), 0.1);                // a key pressed while it sounds
+            settle (s, send ({ MM::noteOff (16, 60) }), 0.1);
+            checkTrue ("Mono: key pressed during the preview keeps sounding", s.activeVoiceCount() > 0);
+            settle (s, send ({ MM::noteOff (1, 64) }), 0.3);
+            checkTrue ("Mono: ... and stops when released", s.activeVoiceCount() == 0);
+            settle (s, send ({ key (1, 64) }), 0.1);
+            settle (s, send ({ key (16, 60) }), 0.1);
+            settle (s, send ({ MM::noteOff (16, 60) }), 0.1);
+            settle (s, send ({ MM::noteOff (1, 64) }), 0.3);
+            checkTrue ("Mono: preview while a key is held", s.activeVoiceCount() == 0);
+        }
+        {
+            auto looped = std::make_shared<SoundBank> (*bank);      // a release sample that contains a loop
+            auto r = looped->presets[0].regions[0]; r.trigger = Trigger::release; r.loopMode = LoopMode::continuous;
+            looped->presets[0].regions.push_back (r);
+            SynthEngine s; s.prepare (sr); s.setBank (looped, 0); s.setParams (q);
+            settle (s, send ({ key (1, 60) }), 0.1);
+            settle (s, send ({ MM::noteOff (1, 60) }), 6.0);
+            checkTrue ("Release sample with a loop ends", s.activeVoiceCount() == 0);
+        }
+        // anything at all, then every key and the pedal up: silence
+        int hanging = 0; juce::String firstSeed;
+        for (int seed = 0; seed < 400; ++seed)
+        {
+            juce::Random rng (seed);
+            SynthEngine s; s.prepare (sr); s.setBank (bank, 0);
+            Arpeggiator a; ArpParams ap; auto ep = q;
+            int preview = -1;
+            std::set<int> down;
+            juce::AudioBuffer<float> b (2, 256);
+            auto block = [&] (juce::MidiBuffer m)
+            {
+                a.process (m, 256, sr, 140.0, nullptr, ap, preview);
+                s.setParams (ep); s.render (b, m);
+            };
+            for (int step = 0; step < 150; ++step)
+            {
+                juce::MidiBuffer m;
+                const int n = 58 + rng.nextInt (6);
+                switch (rng.nextInt (12))
+                {
+                    case 0: case 1: case 2: case 3: m.addEvent (key (1, n), rng.nextInt (256)); down.insert (n); break;
+                    case 4: case 5: case 6: m.addEvent (MM::noteOff (1, n), rng.nextInt (256)); down.erase (n); break;
+                    case 7: if (preview < 0) { preview = 60; m.addEvent (key (16, 60), 0); } else { m.addEvent (MM::noteOff (16, 60), 0); } break;
+                    case 8: ep.maxPoly = rng.nextBool() ? 1 : 1 + rng.nextInt (4); ep.glideTime = rng.nextBool() ? 0.05f : 0.0f; break;
+                    case 9: ap.on = rng.nextBool(); ap.step = 0.125; ap.length = 0.2 + rng.nextDouble() * 1.8; ap.mode = rng.nextInt (6); break;
+                    case 10: m.addEvent (MM::controllerEvent (1, 64, rng.nextBool() ? 127 : 0), rng.nextInt (256)); break;
+                    default: ep.octave = rng.nextInt (3) - 1; break;
+                }
+                const bool previewEnds = m.getNumEvents() > 0 && preview >= 0 && (*m.begin()).getMessage().isNoteOff() && (*m.begin()).getMessage().getChannel() == 16;
+                block (m);
+                if (previewEnds) preview = -1;
+            }
+            juce::MidiBuffer up;
+            for (int n : down) up.addEvent (MM::noteOff (1, n), 0);
+            if (preview >= 0) up.addEvent (MM::noteOff (16, 60), 0);
+            up.addEvent (MM::controllerEvent (1, 64, 0), 0);
+            block (up); preview = -1;
+            for (int i = 0; i < 150; ++i) block ({});
+            if (s.activeVoiceCount() > 0) { ++hanging; firstSeed << seed << " "; }
+        }
+        checkTrue ("400 random performances: silence once everything is released", hanging == 0, juce::String (hanging) + " hang: " + firstSeed.substring (0, 60));
+    }
+
     // ---------------- Updater ----------------
     checkTrue ("isNewer 1.0.1 > 1.0.0",   UpdateUtils::isNewer ("1.0.1", "1.0.0"));
     checkTrue ("isNewer v1.2.10 > 1.2.9", UpdateUtils::isNewer ("v1.2.10", "1.2.9"));

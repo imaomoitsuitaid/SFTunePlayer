@@ -68,7 +68,7 @@ public:
             for (int i = (int) out.size() - 2; i > 0; --i) out.push_back (Key (out[(size_t) i]));     // the turning points sound once
     }
 
-    void reset() { held.clear(); sounding.clear(); direct.fill (0); starting = false; }
+    void reset() { held.clear(); sounding.clear(); direct.fill (0); starting = false; previewSounding = -1; }
 
     // hostPpq: the host's position while it plays, otherwise nullptr.
     // previewNote: a note-on for it on previewChannel is the "preview sound" and is not arpeggiated.
@@ -90,6 +90,14 @@ public:
             }
         }
         gridded = hostPpq != nullptr;
+
+        // the preview is over but its note-off got lost on the way
+        if (previewSounding >= 0 && previewNote != previewSounding)
+        {
+            direct[(size_t) ((previewChannel - 1) * 128 + previewSounding)] = 0;
+            output.addEvent (juce::MidiMessage::noteOff (previewChannel, previewSounding), 0);
+            previewSounding = -1;
+        }
 
         if (p.on != wasOn)
         {
@@ -172,6 +180,7 @@ private:
                 if (p.on) return;
             }
             sounds = m.isNoteOn() ? (preview ? 2 : 1) : 0;
+            if (preview) previewSounding = m.isNoteOn() ? note : -1;
         }
         else if (m.isAllNotesOff() || m.isAllSoundOff())
         {
@@ -219,6 +228,6 @@ private:
     juce::MidiBuffer output;
     juce::Random rng;
     double clock = 0.0, blockStart = 0.0, nextStep = 0.0, perSample = 1.0e-5, lastStep = 0.0;
-    int cursor = 0, index = 0, lastNote = -1;
+    int cursor = 0, index = 0, lastNote = -1, previewSounding = -1;
     bool wasOn = false, starting = false, gridded = false;
 };

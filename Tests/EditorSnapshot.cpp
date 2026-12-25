@@ -1,3 +1,4 @@
+#include <set>
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <cstdio>
 #include <functional>
@@ -672,13 +673,60 @@ int main (int argc, char** argv)
                 pump (200);
             }
 
+            // playing on two channels while switching presets, layers and Max Voices: nothing may hang
+            {
+                while (sp->getNumLayers() > 1) sp->removeLayer (1);
+                sp->resetTuning(); set ("arpOn", 0); set ("glideTime", 0); set ("release", 0.02f); set ("sustain", 1); set ("gain", 0); set ("octave", 0);
+                auto layerPreset = [&] (int slot, int first, float voices)      // second layer: always the same sound
+                {
+                    while (sp->getNumLayers() > 1) sp->removeLayer (1);
+                    sp->loadSoundFileAsync (files[first]); settle(); sp->addLayer(); sp->loadSoundFileAsync (files[0]); settle();
+                    set ("voices", voices); sp->saveQuickPreset (slot);
+                };
+                layerPreset (101, 1, 1); layerPreset (103, 2, 32); layerPreset (105, 3, 1);
+                juce::AudioBuffer<float> b (2, 256);
+                auto run = [&] (juce::MidiBuffer m, int blocks) { for (int k = 0; k < blocks; ++k) { sp->processBlock (b, m); m.clear(); } };
+                auto on  = [] (int ch, int n) { juce::MidiBuffer m; m.addEvent (juce::MidiMessage::noteOn (ch, n, (juce::uint8) 100), 0); return m; };
+                auto off = [] (int ch, int n) { juce::MidiBuffer m; m.addEvent (juce::MidiMessage::noteOff (ch, n), 0); return m; };
+                auto silentSoon = [&] { for (int t = 0; t < 14; ++t) { pump (50); run ({}, 10); } run ({}, 40); return b.getMagnitude (0, 256) < 0.0005f; };
+
+                sp->recallQuickPreset (101); settle(); run ({}, 4);             // Mono; the preview is sounding
+                run (on (9, 65), 10); run (off (9, 65), 10);
+                sp->recallQuickPreset (103); settle(); run ({}, 4);             // 32 voices, same second layer
+                ok (silentSoon(), "key during the preview in Mono, then another preset: no hanging note");
+
+                juce::Random rng (3);
+                int hanging = 0;
+                for (int round = 0; round < 15; ++round)
+                {
+                    std::set<std::pair<int, int>> down;
+                    for (int i = 0; i < 25; ++i)
+                    {
+                        const std::pair<int, int> k (rng.nextBool() ? 9 : 1, 60 + rng.nextInt (6));
+                        switch (rng.nextInt (8))
+                        {
+                            case 0: case 1: case 2: run (on (k.first, k.second), 3); down.insert (k); break;
+                            case 3: case 4: run (off (k.first, k.second), 3); down.erase (k); break;
+                            case 5: sp->recallQuickPreset (101 + 2 * rng.nextInt (3)); pump (25); run ({}, 3); break;
+                            case 6: set ("voices", rng.nextBool() ? 1.0f : 8.0f); break;
+                            default: if (sp->getNumLayers() < 3) sp->addLayer(); else sp->removeLayer (rng.nextInt (3)); run ({}, 2); break;
+                        }
+                    }
+                    for (auto& k : down) run (off (k.first, k.second), 1);
+                    if (! silentSoon()) { ++hanging; sp->stopAllNotes(); run ({}, 60); }
+                }
+                ok (hanging == 0, "15 random performances with preset changes: silence once the keys are up");
+                for (int slot : { 101, 103, 105 }) sp->settings->clearSlot (slot);
+            }
+
             // arpeggiator inside the plug-in: host tempo and position, presets leave it alone, projects keep it
             {
                 struct Head : juce::AudioPlayHead
                 {
                     double ppq = 0;
                     juce::Optional<PositionInfo> getPosition() const override
-                    { PositionInfo i; i.setBpm (60.0); i.setPpqPosition (ppq); i.setIsPlaying (true); return i; }
+                    { PositionInfo i; i.setBpm (60.0); i.setPpqPosition (ppq); i.setIsPlaying (playing); return i; }
+                    bool playing = true;
                 } head;
                 const auto before = sp->apvts.copyState();
                 while (sp->getNumLayers() > 1) sp->removeLayer (1);
@@ -695,6 +743,37 @@ int main (int argc, char** argv)
                     sp->processBlock (b, m);
                     x.insert (x.end(), b.getReadPointer (0), b.getReadPointer (0) + 480);
                 }
+                // playback stops with keys down, the pedal down and no note-offs from the host
+                auto stopsAfter = [&] (bool arpOn, float voices, bool pedal)
+                {
+                    set ("arpOn", arpOn ? 1.0f : 0.0f); set ("voices", voices);
+                    head.playing = true;
+                    float during = 0;
+                    for (int blk = 0; blk < 50; ++blk)
+                    {
+                        juce::MidiBuffer m; head.ppq = blk * 0.01;
+                        if (blk == 0) { if (pedal) m.addEvent (juce::MidiMessage::controllerEvent (1, 64, 127), 0); for (int n : { 69, 73 }) m.addEvent (juce::MidiMessage::noteOn (1, n, (juce::uint8) 100), 0); }
+                        if (blk == 5 && pedal) for (int n : { 69, 73 }) m.addEvent (juce::MidiMessage::noteOff (1, n), 0);
+                        sp->processBlock (b, m);
+                        if (blk < 15) during = std::max (during, b.getMagnitude (0, 480));
+                    }
+                    head.playing = false;
+                    for (int blk = 0; blk < 150; ++blk) { juce::MidiBuffer m; sp->processBlock (b, m); }
+                    return during > 0.02f && b.getMagnitude (0, 480) < 0.0005f;
+                };
+                bool stops = true;
+                for (bool arpOn : { false, true }) for (float voices : { 1.0f, 8.0f }) for (bool pedal : { false, true }) stops = stopsAfter (arpOn, voices, pedal) && stops;
+                ok (stops, "stopping playback ends every note (mono, poly, arpeggiator, pedal)");
+                {
+                    set ("arpOn", 0);
+                    auto hold = [&] { juce::MidiBuffer m; m.addEvent (juce::MidiMessage::noteOn (9, 69, (juce::uint8) 100), 0); for (int k = 0; k < 20; ++k) { sp->processBlock (b, m); m.clear(); } return b.getMagnitude (0, 480) > 0.02f; };
+                    auto silent = [&] { juce::MidiBuffer m; for (int k = 0; k < 60; ++k) sp->processBlock (b, m); return b.getMagnitude (0, 480) < 0.0005f; };
+                    for (auto* c : ed->getChildren()) if (auto* t = dynamic_cast<juce::Button*> (c)) if (t->getButtonText() == "Stop sound") { const bool on = hold(); t->onClick(); ok (on && silent(), "Stop sound button"); }
+                    const bool on = hold(); { juce::MidiBuffer m; sp->processBlockBypassed (b, m); }
+                    ok (on && silent() && hold(), "nothing left sounding after a bypass, and it plays again");
+                    sp->stopAllNotes(); silent();
+                }
+                set ("arpOn", 1); set ("voices", 8);
                 sp->setPlayHead (nullptr);
                 auto freq = [&] (double t) { int c = 0; const int s0 = (int) (t * 48000); for (int i = s0 + 1; i < s0 + 9600; ++i) if (x[(size_t) i - 1] < 0 && x[(size_t) i] >= 0) ++c; return c * 5.0; };
                 auto level = [&] (double t) { float top = 0; for (int i = 0; i < 9600; ++i) top = std::max (top, std::abs (x[(size_t) (t * 48000) + (size_t) i])); return top; };

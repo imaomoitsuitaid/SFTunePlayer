@@ -72,13 +72,14 @@ private:
     double notePitch (int note) const { return tuning.semitones (note) + 12.0 * params.octave; }
     int  regionKey (int note) const;           // key used to choose samples, following the octave setting
     void startGlide (Voice& v, double fromPitch, double toPitch);
-    void retargetHeldVoices (int newNote);     // mono legato: move sounding voices to a new key
+    void retargetHeldVoices (int channel, int newNote);    // mono legato: move sounding voices to a new key
     bool isHeld (const Voice& v) const { return v.active && ! v.isReleaseTrigger && v.stage != Voice::release && (v.keyDown || v.sustainedByPedal); }
     double glideShape (double t) const;
     double voiceSemis (const Voice& v) const;
     void enterRelease (Voice& v, bool fast = false);
     void renderVoice (Voice& v, float* L, float* R, int n);
     double pitchIncrement (const Voice& v) const;
+    static bool loops (const Voice& v);
     float  readSample (const Voice& v, int ch, int64_t i) const;
 
     std::shared_ptr<SoundBank> bank;
@@ -97,7 +98,7 @@ private:
     bool presetChangedByMidi = false, respondsToProgramChange = true;
     std::array<int, 128> lastVelocity {};
 
-    std::vector<int> noteStack;          // held keys in press order (mono / legato)
+    std::vector<std::pair<int, int>> noteStack;   // held keys (channel, note) in press order (mono / legato)
     double lastPitch = 60.0;
     bool   hasLastPitch = false;
 };

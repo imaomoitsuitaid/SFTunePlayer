@@ -246,7 +246,7 @@ private:
     juce::Label slotHeader, layerSlotHeader;
     int activeSlot = -1;
     juce::OwnedArray<LayerChip> layerChips;
-    juce::TextButton addLayerButton { "+ Add layer" }, undoButton { "Undo" }, redoButton { "Redo" };
+    juce::TextButton addLayerButton { "+ Add layer" }, undoButton { "Undo" }, redoButton { "Redo" }, stopButton { "Stop sound" };
     juce::Label folderLabel, countLabel, presetHeader;
     SearchBox searchBox;
     LibraryModel libraryModel { *this };

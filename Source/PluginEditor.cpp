@@ -354,7 +354,9 @@ SFTunePlayerEditor::SFTunePlayerEditor (SFTunePlayerProcessor& p)
     addLayerButton.setTooltip ("Play another sound at the same time. The library and the knobs then work on the new layer.");
     addLayerButton.onClick = [this] { proc.addUndoStep(); proc.addLayer(); };
 
-    for (auto* b : { &undoButton, &redoButton }) addAndMakeVisible (*b);
+    for (auto* b : { &undoButton, &redoButton, &stopButton }) addAndMakeVisible (*b);
+    stopButton.setTooltip ("Silences every note at once, should one ever hang");
+    stopButton.onClick = [this] { proc.stopAllNotes(); };
     undoButton.setTooltip ("Ctrl+Z");
     redoButton.setTooltip ("Ctrl+Y or Ctrl+Shift+Z");
     undoButton.onClick = [this] { proc.undo(); };
@@ -497,6 +499,7 @@ SFTunePlayerEditor::SFTunePlayerEditor (SFTunePlayerProcessor& p)
 
 SFTunePlayerEditor::~SFTunePlayerEditor()
 {
+    keyboard.focusLost (juce::Component::focusChangedDirectly);     // releases keys that are down on it
     updater->broadcaster.removeChangeListener (this);
     proc.settings->removeChangeListener (this);
     proc.keyboardState.removeListener (this);
@@ -1632,6 +1635,8 @@ void SFTunePlayerEditor::resized()
     undoButton.setBounds (titleRow.removeFromLeft (56).reduced (0, 2));
     titleRow.removeFromLeft (4);
     redoButton.setBounds (titleRow.removeFromLeft (56).reduced (0, 2));
+    titleRow.removeFromLeft (4);
+    stopButton.setBounds (titleRow.removeFromLeft (84).reduced (0, 2));
     titleRow.removeFromLeft (8);
     updateButton.setBounds (titleRow.removeFromRight (110).reduced (0, 2));
     titleRow.removeFromRight (6);

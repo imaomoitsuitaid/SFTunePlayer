@@ -40,8 +40,11 @@ public:
 
     void prepareToPlay (double sampleRate, int samplesPerBlock) override;
     void releaseResources() override {}
+    void reset() override { stopRequested = true; }
     bool isBusesLayoutSupported (const BusesLayout& layouts) const override;
     void processBlock (juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
+    void processBlockBypassed (juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
+    void stopAllNotes() { stopRequested = true; }       // any thread; keys that are held have to be pressed again
 
     juce::AudioProcessorEditor* createEditor() override;
     bool hasEditor() const override { return true; }
@@ -144,6 +147,8 @@ private:
     EngineParams readParams() const;
 
     Arpeggiator arp;                    // audio thread only
+    bool wasPlaying = false, stopNotes = false;     // audio thread only
+    std::atomic<bool> stopRequested { false };
     std::atomic<int> arpOctaveKeys { 12 };
     juce::CriticalSection engineLock;   // audio thread only ever try-locks
 

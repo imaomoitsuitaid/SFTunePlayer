@@ -124,13 +124,14 @@ void SynthEngine::noteOn (int ch, int note, int vel)
     bool anotherKeyHeld = false;
     for (auto& v : voices) if (isHeld (v)) { anotherKeyHeld = true; break; }
 
-    noteStack.erase (std::remove (noteStack.begin(), noteStack.end(), note), noteStack.end());
-    noteStack.push_back (note);
+    const std::pair<int, int> key (ch, note);
+    noteStack.erase (std::remove (noteStack.begin(), noteStack.end(), key), noteStack.end());
+    noteStack.push_back (key);
 
     // ---- mono legato: keep the sounding voices and slide them to the new key ----
     if (mono && anotherKeyHeld)
     {
-        retargetHeldVoices (note);
+        retargetHeldVoices (ch, note);
         lastPitch = newPitch; hasLastPitch = true;
         return;
     }
@@ -192,13 +193,14 @@ void SynthEngine::noteOn (int ch, int note, int vel)
     lastPitch = newPitch; hasLastPitch = true;
 }
 
-void SynthEngine::retargetHeldVoices (int newNote)
+void SynthEngine::retargetHeldVoices (int channel, int newNote)
 {
     const double target = notePitch (newNote);
     for (auto& v : voices)
     {
         if (! isHeld (v)) continue;
         v.note = newNote;
+        v.channel = channel;            // the note-off of the new key has to find this voice
         v.keyDown = true;
         v.sustainedByPedal = false;
         if (params.glideTime > 0.0f) startGlide (v, v.pitch, target);
@@ -208,18 +210,19 @@ void SynthEngine::retargetHeldVoices (int newNote)
 
 void SynthEngine::noteOff (int ch, int note)
 {
-    const bool wasTop = ! noteStack.empty() && noteStack.back() == note;
-    noteStack.erase (std::remove (noteStack.begin(), noteStack.end(), note), noteStack.end());
+    const std::pair<int, int> released (ch, note);
+    const bool wasTop = ! noteStack.empty() && noteStack.back() == released;
+    noteStack.erase (std::remove (noteStack.begin(), noteStack.end(), released), noteStack.end());
 
     // mono: releasing the sounding key while others are still held glides back to the last held key
     if (params.maxPoly <= 1 && wasTop && ! noteStack.empty())
     {
-        const int back = noteStack.back();
+        const auto [backChannel, back] = noteStack.back();
         bool any = false;
-        for (auto& v : voices) if (isHeld (v) && v.note == note) { any = true; break; }
+        for (auto& v : voices) if (isHeld (v) && v.note == note && v.channel == ch) { any = true; break; }
         if (any && tuning.isMapped (back))
         {
-            retargetHeldVoices (back);
+            retargetHeldVoices (backChannel, back);
             lastPitch = notePitch (back);
             return;
         }
@@ -341,11 +344,18 @@ double SynthEngine::pitchIncrement (const Voice& v) const
     return std::exp2 (voiceSemis (v) / 12.0) * v.region->sample->sampleRate / sampleRate;
 }
 
+// Nothing ever releases a release-triggered voice: it plays its sample once.
+bool SynthEngine::loops (const Voice& v)
+{
+    const auto mode = v.region->loopMode;
+    return ! v.isReleaseTrigger && (mode == LoopMode::continuous || (mode == LoopMode::sustain && v.stage != Voice::release));
+}
+
 float SynthEngine::readSample (const Voice& v, int ch, int64_t i) const
 {
     const auto& r = *v.region;
     const auto& data = r.sample->channels[(size_t) ch];
-    const bool looping = r.loopMode == LoopMode::continuous || (r.loopMode == LoopMode::sustain && v.stage != Voice::release);
+    const bool looping = loops (v);
     if (looping && i >= r.loopEnd)
         i = r.loopStart + (i - r.loopStart) % (r.loopEnd - r.loopStart);
     if (i < 0 || i >= r.end) return 0.0f;
@@ -395,7 +405,7 @@ void SynthEngine::renderVoice (Voice& v, float* L, float* R, int n)
         if (v.stage == Voice::done) { v.active = false; v.region = nullptr; return; }
 
         // ---- sample playback (4-point Hermite interpolation) ----
-        const bool looping = r.loopMode == LoopMode::continuous || (r.loopMode == LoopMode::sustain && v.stage != Voice::release);
+        const bool looping = loops (v);
         if (looping && v.pos >= (double) r.loopEnd)
             v.pos = r.loopStart + std::fmod (v.pos - r.loopStart, (double) (r.loopEnd - r.loopStart));
         if (! looping && v.pos >= (double) r.end) { v.active = false; v.region = nullptr; return; }

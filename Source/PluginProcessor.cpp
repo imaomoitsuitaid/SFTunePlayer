@@ -160,22 +160,39 @@ EngineParams SFTunePlayerProcessor::makeParams (const std::map<juce::String, flo
     });
 }
 
+// Note-offs that arrive while the plug-in is bypassed are not seen: nothing may be left sounding.
+void SFTunePlayerProcessor::processBlockBypassed (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi)
+{
+    stopRequested = true;
+    buffer.clear();
+    midi.clear();
+}
+
 void SFTunePlayerProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi)
 {
     juce::ScopedNoDenormals noDenormals;
-    keyboardState.processNextMidiBuffer (midi, 0, buffer.getNumSamples(), true);
+    double bpm = 120.0, ppq = 0.0;
+    bool playing = false, hasPosition = false;
+    if (auto* head = getPlayHead())
+        if (const auto position = head->getPosition())
+        {
+            playing = position->getIsPlaying();
+            if (const auto b = position->getBpm()) bpm = *b;
+            if (const auto q = position->getPpqPosition()) { ppq = *q; hasPosition = true; }
+        }
 
+    // Playback was stopped: end every note, also those the host sends no note-off for or the sustain pedal holds.
+    if (stopRequested.exchange (false) || (wasPlaying && ! playing))
     {
-        double bpm = 120.0, ppq = 0.0;
-        bool playing = false;
-        if (auto* head = getPlayHead())
-            if (const auto position = head->getPosition())
-            {
-                if (const auto b = position->getBpm()) bpm = *b;
-                if (const auto q = position->getPpqPosition()) { ppq = *q; playing = position->getIsPlaying(); }
-            }
-        arp.process (midi, buffer.getNumSamples(), getSampleRate(), bpm, playing ? &ppq : nullptr, readArpParams(), previewNoteOn.load());
+        keyboardState.reset();
+        arp.reset();
+        delayedMidi.clear();
+        stopNotes = true;
     }
+    wasPlaying = playing;
+
+    keyboardState.processNextMidiBuffer (midi, 0, buffer.getNumSamples(), true);
+    arp.process (midi, buffer.getNumSamples(), getSampleRate(), bpm, playing && hasPosition ? &ppq : nullptr, readArpParams(), previewNoteOn.load());
 
     const juce::ScopedTryLock tl (engineLock);
     if (! tl.isLocked())    // a file is being swapped in: stay silent, but keep the notes for the next block
@@ -190,6 +207,12 @@ void SFTunePlayerProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce
         delayedMidi.addEvents (midi, 0, -1, 0);         // equal times keep their order: older events first
         midi.swapWith (delayedMidi);
         delayedMidi.clear();
+    }
+
+    if (stopNotes)
+    {
+        for (int i = 0; i < numLayers; ++i) layers[(size_t) i]->engine.allNotesOff (false);     // with their normal release
+        stopNotes = false;
     }
 
     const int numSamples = buffer.getNumSamples(), numChannels = juce::jmin (2, buffer.getNumChannels());
