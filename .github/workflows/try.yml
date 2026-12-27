@@ -1,0 +1,31 @@
+name: try
+on: { push: { branches: ['reaper-try'] } }
+permissions: { contents: read, actions: read }
+jobs:
+  reaper:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: SFTunePlayer-Windows
+          path: new
+          run-id: 52085740349
+          github-token: ${{ github.token }}
+      - shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          curl -sSfL -o reaper.exe https://www.reaper.fm/files/7.x/reaper773_x64-install.exe
+          MSYS_NO_PATHCONV=1 ./reaper.exe /S /PORTABLE '/D=C:\reaper'; sleep 15; ls /c/reaper | head -30
+          gh release download v1.13.0 -R "$GITHUB_REPOSITORY" -p SFTunePlayer-Setup.exe -D old
+          core=$(ls new/SFTunePlayer-Core*.dll)
+          printf '[audioconfig]\r\nmode=4\r\n[REAPER]\r\nerrnowarn=255\r\nverchk=0\r\n' >> /c/reaper/reaper.ini
+          python Tests/reaper/run.py 'C:\reaper\reaper.exe' old/SFTunePlayer-Setup.exe new/SFTunePlayer-Setup.exe "$core" "$(basename "$core")" out
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: reaper-test
+          path: out
+
