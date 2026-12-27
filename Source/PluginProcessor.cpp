@@ -11,7 +11,7 @@ namespace ID
                               voices = "voices", glideTime = "glideTime", glideMode = "glideMode",
                               glideCurve = "glideCurve", glidePerOctave = "glidePerOctave", octave = "octave",
                               arpOn = "arpOn", arpMode = "arpMode", arpRate = "arpRate", arpLength = "arpLength", arpOctaves = "arpOctaves",
-                              envLock = "envLock", arpLock = "arpLock", voicesLock = "voicesLock",
+                              envLock = "envLock", arpLock = "arpLock", voicesLock = "voicesLock", octaveLock = "octaveLock",
                               a4 = "a4", a4Link = "a4Link", detune = "detune";
 
     // Everything a layer has for itself. Shared by all layers: the tuning (baseNote, baseFreq), the envelope and
@@ -20,7 +20,7 @@ namespace ID
     // v1.7.0 / v1.7.1 stored these for every layer, too
     static const juce::StringArray onceStoredPerLayer { useFileEnv, attack, decay, sustain, release,
                                                         voices, glideTime, glideMode, glideCurve, glidePerOctave };
-    // Presets leave these alone while the lock next to them (envLock, arpLock, voicesLock) is on.
+    // Presets leave these alone while the lock next to them (envLock, arpLock, voicesLock, octaveLock) is on.
     static const juce::StringArray envelope { useFileEnv, attack, decay, sustain, release };
     static const juce::StringArray arpeggiator { arpOn, arpMode, arpRate, arpLength, arpOctaves };
     // Belong to the project and the player, never to a preset.
@@ -69,6 +69,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout SFTunePlayerProcessor::creat
 
     p.push_back (std::make_unique<AudioParameterBool> (ParameterID { ID::envLock, 1 }, "Lock Envelope", false));
     p.push_back (std::make_unique<AudioParameterBool> (ParameterID { ID::voicesLock, 1 }, "Lock Max Voices", false));
+    p.push_back (std::make_unique<AudioParameterBool> (ParameterID { ID::octaveLock, 1 }, "Lock Octave", false));
     p.push_back (std::make_unique<AudioParameterBool> (ParameterID { ID::arpLock, 1 }, "Lock Arpeggiator", false));
 
     p.push_back (std::make_unique<AudioParameterFloat> (ParameterID { ID::a4, 1 }, "A4 Frequency", NormalisableRange<float> (380.0f, 500.0f, 0.1f), 440.0f,
@@ -645,6 +646,7 @@ void SFTunePlayerProcessor::recallQuickPreset (int slot)
     auto xml = juce::parseXML (settings->getSlotXml (slot));
     if (xml == nullptr) return;
     auto state = juce::ValueTree::fromXml (*xml);
+    const bool octaveLocked = apvts.getRawParameterValue (ID::octaveLock)->load() > 0.5f;
 
     if (! GlobalSettings::isLayerSlot (slot) && numLayers > 1)
     {
@@ -653,12 +655,13 @@ void SFTunePlayerProcessor::recallQuickPreset (int slot)
         for (const auto& child : state)
             if (ID::perLayer.contains (child.getProperty ("id").toString()))
                 v[child.getProperty ("id").toString()] = (float) child.getProperty ("value");
+        if (octaveLocked) v[ID::octave] = (float) getOctave();
         setLiveValues (v);
         restoreLayerSound (cur(), state, false, true);
         ++uiChangeCounter;
         return;
     }
-    juce::StringArray keep { ID::envLock, ID::arpLock, ID::voicesLock };
+    juce::StringArray keep { ID::envLock, ID::arpLock, ID::voicesLock, ID::octaveLock };
     keep.addArray (ID::notInPresets);
     if (apvts.getRawParameterValue (ID::envLock)->load() > 0.5f) keep.addArray (ID::envelope);
     if (apvts.getRawParameterValue (ID::voicesLock)->load() > 0.5f) keep.add (ID::voices);
@@ -669,6 +672,22 @@ void SFTunePlayerProcessor::recallQuickPreset (int slot)
         for (auto layer : state.getChildWithName (ID::layersTree)) layer.removeProperty (id, nullptr);      // v1.7.0 / v1.7.1 stored it there, too
         state.removeChild (state.getChildWithProperty ("id", id), nullptr);
         state.appendChild (juce::ValueTree ("PARAM", { { "id", id }, { "value", apvts.getRawParameterValue (id)->load() } }), nullptr);
+    }
+    if (octaveLocked)                       // each layer keeps its octave; layers that the preset adds get the selected one's
+    {
+        const float selected = apvts.getRawParameterValue (ID::octave)->load();
+        auto octaveOf = [&] (int i)
+        {
+            if (i == activeLayer || i >= numLayers) return selected;
+            const auto& values = layers[(size_t) i]->values;
+            const auto it = values.find (ID::octave);
+            return it != values.end() ? it->second : 0.0f;
+        };
+        auto saved = state.getChildWithName (ID::layersTree);
+        for (int i = 0; i < saved.getNumChildren(); ++i) saved.getChild (i).setProperty (ID::octave, octaveOf (i), nullptr);
+        const int active = juce::jlimit (0, juce::jmax (0, saved.getNumChildren() - 1), (int) saved.getProperty ("active", 0));
+        state.removeChild (state.getChildWithProperty ("id", ID::octave), nullptr);
+        state.appendChild (juce::ValueTree ("PARAM", { { "id", ID::octave }, { "value", octaveOf (active) } }), nullptr);
     }
     applyState (state, false, true);
 }

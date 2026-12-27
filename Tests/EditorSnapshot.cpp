@@ -607,6 +607,28 @@ int main (int argc, char** argv)
                 for (int slot : { 100, 101, 103 }) sp->settings->clearSlot (slot);
             }
 
+            // octave lock
+            {
+                auto oct = [&] { return juce::String (sp->getOctave()); };
+                auto both = [&] { sp->setActiveLayer (0); auto a = oct(); sp->setActiveLayer (1); return a + "/" + oct(); };
+                while (sp->getNumLayers() > 1) sp->removeLayer (1);
+                sp->loadSoundFileAsync (files[0]); settle(); set ("octave", 0); sp->saveQuickPreset (100);
+                sp->addLayer(); sp->loadSoundFileAsync (files[1]); settle(); set ("octave", 1); sp->saveQuickPreset (101);
+                set ("octave", -2); sp->setActiveLayer (0); set ("octave", 2); set ("octaveLock", 1);
+                sp->recallQuickPreset (101); settle();
+                ok (both() == "2/-2" && get ("octaveLock") > 0.5f, "octave lock: a layer preset leaves the octave of every layer");
+                sp->recallQuickPreset (100); settle(); ok (both() == "2/-2", "... a single preset inside a layered sound, too");
+                sp->setActiveLayer (0); sp->removeLayer (1); set ("octave", -1);
+                sp->recallQuickPreset (100); settle(); ok (sp->getOctave() == -1, "... and a single preset alone");
+                sp->recallQuickPreset (101); settle(); ok (both() == "-1/-1", "layers added by a preset get the locked octave");
+                juce::MemoryBlock locked; sp->getStateInformation (locked);
+                set ("octaveLock", 0); sp->recallQuickPreset (101); settle(); ok (both() == "0/1", "unlocked: presets bring their octaves");
+                sp->setStateInformation (locked.getData(), (int) locked.getSize()); settle();
+                ok (both() == "-1/-1" && get ("octaveLock") > 0.5f, "the project keeps the octave lock");
+                set ("octaveLock", 0); while (sp->getNumLayers() > 1) sp->removeLayer (1); set ("octave", 0);
+                for (int slot : { 100, 101 }) sp->settings->clearSlot (slot);
+            }
+
             // A4 shared by locked instances of one project; detune for each player
             {
                 int projectA = 0, projectB = 0;

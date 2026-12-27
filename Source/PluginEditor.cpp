@@ -438,7 +438,7 @@ SFTunePlayerEditor::SFTunePlayerEditor (SFTunePlayerProcessor& p)
     glideModeLabel.setText ("Glide when", juce::dontSendNotification);
     glideCurveLabel.setText ("Curve", juce::dontSendNotification);
 
-    for (auto* t : { &fileEnvToggle, &perOctaveToggle, &envLockToggle, &arpLockToggle, &voicesLockToggle })
+    for (auto* t : { &fileEnvToggle, &perOctaveToggle, &envLockToggle, &arpLockToggle, &voicesLockToggle, &octaveLockToggle })
     {
         addAndMakeVisible (*t);
         t->setColour (juce::ToggleButton::textColourId, Colours::text);
@@ -447,9 +447,11 @@ SFTunePlayerEditor::SFTunePlayerEditor (SFTunePlayerProcessor& p)
     fileEnvAttachment   = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (proc.apvts, "useFileEnv", fileEnvToggle);
     envLockAttachment   = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (proc.apvts, "envLock", envLockToggle);
     arpLockAttachment   = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (proc.apvts, "arpLock", arpLockToggle);
-    for (auto* t : { &envLockToggle, &arpLockToggle, &voicesLockToggle }) t->setColour (juce::ToggleButton::tickColourId, Colours::accent2);
+    for (auto* t : { &envLockToggle, &arpLockToggle, &voicesLockToggle, &octaveLockToggle }) t->setColour (juce::ToggleButton::tickColourId, Colours::accent2);
     arpLockToggle.setTooltip ("While on, choosing a preset leaves the arpeggiator as it is. Everything in this panel still works.");
     voicesLockAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (proc.apvts, "voicesLock", voicesLockToggle);
+    octaveLockAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (proc.apvts, "octaveLock", octaveLockToggle);
+    octaveLockToggle.setTooltip ("While on, choosing a single or layer preset leaves the octave as it is. The buttons still work.");
     voicesLockToggle.setTooltip ("While on, choosing a single or layer preset leaves Max Voices as it is. The knob still works.");
     envLockToggle.setTooltip ("While on, choosing a single or layer preset leaves the envelope as it is. The knobs still work.");
     perOctaveAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (proc.apvts, "glidePerOctave", perOctaveToggle);
@@ -1717,7 +1719,9 @@ void SFTunePlayerEditor::resized()
 
     // ---- right ----
     auto right = area;
-    soundLabel.setBounds (right.removeFromTop (26));
+    auto soundRow = right.removeFromTop (26);
+    octaveLockToggle.setBounds (soundRow.removeFromRight (110));
+    soundLabel.setBounds (soundRow);
     right.removeFromTop (4);
     auto tunRow = right.removeFromTop (28);
     loadTuningButton.setBounds (tunRow.removeFromLeft (180));
