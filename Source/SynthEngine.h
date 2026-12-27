@@ -12,6 +12,7 @@ struct EngineParams
     float bendRangeSemis = 2.0f;
     float tuneSemis = 0.0f;         // from the A4 setting: moves everything that has a pitch
     float detuneSemis = 0.0f;
+    int   transpose = 0;            // semitones; like the octave: for new notes, unpitched sounds stay
     int   octave = 0;               // transposes new notes by whole octaves (exactly 2:1 in every tuning)
 
     // ---- play mode / portamento ----
@@ -71,7 +72,7 @@ private:
     void noteOn (int ch, int note, int vel);
     void noteOff (int ch, int note);
     void startVoice (const Region& r, int ch, int note, int vel, bool releaseTrig, double glideFromPitch = noPitch);
-    double notePitch (int note) const { return tuning.semitones (note) + 12.0 * params.octave; }
+    double notePitch (int note) const { return tuning.semitones (note) + 12.0 * params.octave + params.transpose; }
     int  regionKey (int note) const;           // key used to choose samples, following the octave setting
     void startGlide (Voice& v, double fromPitch, double toPitch);
     void retargetHeldVoices (int channel, int newNote);    // mono legato: move sounding voices to a new key

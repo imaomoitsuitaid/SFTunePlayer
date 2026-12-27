@@ -261,9 +261,20 @@ int main (int argc, char** argv)
             p.octave = oct; e.setParams (p);
             check (("Octave " + juce::String (oct) + ": A4").toRawUTF8(), fr (e, 69), 440.0 * std::pow (2.0, oct));
         }
+        p.octave = 0;
+        for (int st : { -12, -5, 1, 7, 12 })
+        {
+            p.transpose = st; e.setParams (p);
+            check (("Transpose " + juce::String (st) + ": A4").toRawUTF8(), fr (e, 69), 440.0 * std::exp2 (st / 12.0));
+        }
+        p.octave = -1; p.transpose = 3; e.setParams (p);
+        check ("Octave -1, transpose +3", fr (e, 69), 220.0 * std::exp2 (3.0 / 12.0));
+        p.transpose = 0;
         ScalaScale s19; s19.parse (dir.getChildFile ("19edo.scl").loadFileAsString(), err);
         KeyboardMapping k; e.setTuning (TuningLoader::fromScala (s19, k));
-        p.octave = 1; e.setParams (p);
+        p.octave = 0; p.transpose = 2; e.setParams (p);
+        check ("Transpose +2 in 19-EDO: key 65", fr (e, 65), 261.6255653 * std::exp2 (5.0 / 19.0 + 2.0 / 12.0));
+        p.transpose = 0; p.octave = 1; e.setParams (p);
         check ("Octave +1 in 19-EDO: key 65 is exactly 2:1", fr (e, 65), 2.0 * 261.6255653 * std::pow (2.0, 5.0 / 19.0));
         e.setTuning (TuningTable::equalTemperament());
 
@@ -285,6 +296,9 @@ int main (int argc, char** argv)
         q.octave = 1; e2.setParams (q);
         check ("Octave +1 beyond the sampled range still sounds", fr (e2, 69), 880.0);
         check ("Octave leaves unpitched sounds alone", fr (e2, 40), drum);
+        q.octave = 0; q.transpose = 5; e2.setParams (q);
+        check ("Transpose beyond the sampled range still sounds", fr (e2, 69), 440.0 * std::exp2 (5.0 / 12.0));
+        check ("Transpose leaves unpitched sounds alone", fr (e2, 40), drum);
         renderEvents (e2, sr, 1.2, { { 0.0, juce::MidiMessage::noteOn (1, 69, (juce::uint8) 100) }, { 0.2, juce::MidiMessage::noteOff (1, 69) } });
         checkTrue ("Octave: note-off releases the note", e2.activeVoiceCount() == 0);
     }

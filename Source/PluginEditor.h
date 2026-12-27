@@ -271,7 +271,7 @@ private:
     std::unique_ptr<juce::ParameterAttachment> octaveAttachment;
     juce::Label soundLabel, tuningLabel, statusLabel, noteInfoLabel;
 
-    Knob attack, decay, sustain, release, gain, bend, baseNote, baseFreq, a4, detune;
+    Knob attack, decay, sustain, release, gain, bend, baseNote, baseFreq, a4, transpose, detune;
     juce::ToggleButton a4LinkToggle { "Lock A4 (all players)" };
     std::unique_ptr<juce::ParameterAttachment> a4LinkAttachment;
     Knob voices, glide;
@@ -302,7 +302,7 @@ private:
     juce::Rectangle<int> slotRows[2];               // single presets, layer presets
     int lastUiCounter = -1;
     std::atomic<int> lastNote { -1 };
-    int shownNote = -2, shownOctave = 0; double shownOffset = 0.0;
+    int shownNote = -2, shownOctave = 0, shownTranspose = 0; double shownOffset = 0.0;
     bool dragHover = false;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (SFTunePlayerEditor)

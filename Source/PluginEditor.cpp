@@ -404,10 +404,12 @@ SFTunePlayerEditor::SFTunePlayerEditor (SFTunePlayerProcessor& p)
     setupKnob (release, "release", "Release");
     setupKnob (gain,    "gain",    "Gain");
     setupKnob (bend,    "bendRange", "Bend Range");
-    setupKnob (baseNote, "baseNote", "Scale Base Key");
-    setupKnob (baseFreq, "baseFreq", "Base Freq (Hz)");
+    setupKnob (baseNote, "baseNote", "Base Key");
+    setupKnob (baseFreq, "baseFreq", "Base Hz");
     setupKnob (a4,      "a4",      "A4 (Hz)");
+    setupKnob (transpose, "transpose", "Transpose");
     setupKnob (detune,  "detune",  "Detune");
+    transpose.slider.setTooltip ("In semitones, for this player only. Presets do not change it.");
     a4.slider.setTooltip ("Reference pitch: A = 440 Hz in the middle, 50 cents lower / higher at the ends. Double-click = 440. Presets do not change it.");
     detune.slider.setTooltip ("In cents, for this player only. Presets do not change it.");
     addAndMakeVisible (a4LinkToggle);
@@ -537,6 +539,7 @@ void SFTunePlayerEditor::setupKnob (Knob& k, const juce::String& paramID, const 
     k.label.setJustificationType (juce::Justification::centred);
     k.label.setColour (juce::Label::textColourId, Colours::dim);
     k.label.setFont (juce::FontOptions (12.5f));
+    k.label.setBorderSize ({ 1, 1, 1, 1 });
     k.attachment = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (proc.apvts, paramID, k.slider);
 }
 
@@ -1524,6 +1527,7 @@ void SFTunePlayerEditor::refreshFromProcessor()
     {
         for (auto* k : { &baseNote, &baseFreq }) { k->slider.setVisible (scl); k->label.setVisible (scl); }
         resized();
+        repaint();
     }
     shownNote = -2;
     fileEnvToggle.onStateChange();
@@ -1588,12 +1592,13 @@ void SFTunePlayerEditor::timerCallback()
     if (proc.libraryIndexCounter.load() != libraryIndexSeen) { libraryIndexSeen = proc.libraryIndexCounter.load(); rebuildFilter(); }
 
     const int n = lastNote.load();
-    const int oct = proc.getOctave();
+    const int oct = proc.getOctave(), semis = proc.getTranspose();
     const double offset = proc.getPitchOffset();
-    if (n != shownNote || oct != shownOctave || std::abs (offset - shownOffset) > 1.0e-6)
+    if (n != shownNote || oct != shownOctave || semis != shownTranspose || std::abs (offset - shownOffset) > 1.0e-6)
     {
         shownNote = n;
         shownOctave = oct;
+        shownTranspose = semis;
         shownOffset = offset;
         if (n >= 0)
         {
@@ -1603,7 +1608,8 @@ void SFTunePlayerEditor::timerCallback()
             {
                 const double cents = 1200.0 * std::log2 (f / (440.0 * std::pow (2.0, (n - 69) / 12.0)));
                 if (oct != 0) s << "oct " << (oct > 0 ? "+" : "") << oct << "  ";
-                s << juce::String (f * std::pow (2.0, oct), 2) << " Hz  (" << (cents >= 0 ? "+" : "") << juce::String (cents, 1) << " c)";
+                if (semis != 0) s << "transpose " << (semis > 0 ? "+" : "") << semis << "  ";
+                s << juce::String (f * std::exp2 (oct + semis / 12.0), 2) << " Hz  (" << (cents >= 0 ? "+" : "") << juce::String (cents, 1) << " c)";
             }
             else s << "unmapped";
             noteInfoLabel.setText (s, juce::dontSendNotification);
@@ -1789,7 +1795,7 @@ void SFTunePlayerEditor::resized()
     envPanel  = top.removeFromLeft (top.getWidth() / 2 - 4);
     top.removeFromLeft (8);
     playPanel = top;
-    arpPanel  = bottom.removeFromLeft (bottom.getWidth() / 2 - 4);
+    arpPanel  = bottom.removeFromLeft (bottom.getWidth() * (baseNote.slider.isVisible() ? 42 : 50) / 100 - 4);      // a .scl adds two knobs on the right
     bottom.removeFromLeft (8);
     outPanel  = bottom;
 
@@ -1849,7 +1855,7 @@ void SFTunePlayerEditor::resized()
     {
         auto r = outPanel.reduced (10, 8);
         a4LinkToggle.setBounds (r.removeFromTop (20).removeFromRight (160));
-        if (baseNote.slider.isVisible()) place (r, { &gain, &bend, &a4, &detune, &baseNote, &baseFreq });
-        else                             place (r, { &gain, &bend, &a4, &detune });
+        if (baseNote.slider.isVisible()) place (r, { &gain, &bend, &a4, &transpose, &detune, &baseNote, &baseFreq });
+        else                             place (r, { &gain, &bend, &a4, &transpose, &detune });
     }
 }

@@ -658,8 +658,8 @@ int main (int argc, char** argv)
                 ok (is (val (P (a), "a4"), 432) && is (get ("a4"), 432) && is (val (P (other), "a4"), 440), "moving one moves all");
                 std::thread ([&] { auto* prm = P (a)->apvts.getParameter ("a4"); prm->setValueNotifyingHost (prm->convertTo0to1 (435)); }).join();
                 pump (300); ok (is (val (P (b), "a4"), 435), "automation moves all, too");
-                put (P (a), "detune", 12.4f); pump (50);
-                ok (is (val (P (a), "detune"), 12.0f) && is (val (P (b), "detune"), 0), "detune: whole cents, stays with its player");
+                put (P (a), "detune", 12.4f); put (P (a), "transpose", -5); pump (50);
+                ok (is (val (P (a), "detune"), 12.0f) && is (val (P (b), "detune"), 0) && P (a)->getTranspose() == -5 && P (b)->getTranspose() == 0, "detune (whole cents) and transpose stay with their player");
 
                 put (P (b), "gain", -3); pump (800); put (P (a), "a4", 443); pump (50);
                 P (b)->undo(); pump (50);
@@ -677,15 +677,15 @@ int main (int argc, char** argv)
                 auto copy = player (projectA); P (copy)->setStateInformation (state.getData(), (int) state.getSize()); pump (250);
                 ok (is (val (P (copy), "a4"), 444) && is (val (P (a), "a4"), 444) && is (val (P (copy), "detune"), 12.0f), "a pasted copy joins instead of moving the others");
                 auto reopened = player (projectB); P (reopened)->setStateInformation (state.getData(), (int) state.getSize()); pump (250);
-                ok (P (reopened)->isA4Linked() && is (val (P (reopened), "a4"), 441) && is (val (P (reopened), "detune"), 12.0f) && is (val (P (other), "a4"), 440), "the project keeps A4, lock and detune");
+                ok (P (reopened)->isA4Linked() && is (val (P (reopened), "a4"), 441) && is (val (P (reopened), "detune"), 12.0f) && P (reopened)->getTranspose() == -5 && is (val (P (other), "a4"), 440), "the project keeps A4, lock, detune and transpose");
 
-                set ("detune", -7); sp->saveQuickPreset (100);
-                ok (! sp->settings->getSlotXml (100).contains ("a4") && ! sp->settings->getSlotXml (100).contains ("detune"), "presets do not contain A4 and detune");
-                set ("a4", 430); set ("detune", 20); while (sp->getNumLayers() > 1) sp->removeLayer (1);
+                set ("detune", -7); set ("transpose", 3); sp->saveQuickPreset (100);
+                ok (! sp->settings->getSlotXml (100).contains ("a4") && ! sp->settings->getSlotXml (100).contains ("detune") && ! sp->settings->getSlotXml (100).contains ("transpose"), "presets do not contain A4, detune and transpose");
+                set ("a4", 430); set ("detune", 20); set ("transpose", 4); while (sp->getNumLayers() > 1) sp->removeLayer (1);
                 for (int slot : { 100, 0, 8 }) { sp->recallQuickPreset (slot); settle(); }
-                ok (is (get ("a4"), 430) && is (get ("detune"), 20) && sp->isA4Linked() && is (val (P (a), "a4"), 430), "presets do not change them");
+                ok (is (get ("a4"), 430) && is (get ("detune"), 20) && sp->getTranspose() == 4 && sp->isA4Linked() && is (val (P (a), "a4"), 430), "presets do not change them");
                 sp->settings->clearSlot (100);
-                sp->setA4Link (false); set ("a4", 440); set ("detune", 0);
+                sp->setA4Link (false); set ("a4", 440); set ("detune", 0); set ("transpose", 0);
             }
 
             // folders and stars for the user's own presets
@@ -946,6 +946,13 @@ int main (int argc, char** argv)
         juce::File small (juce::String (argv[2]) + ".small.png"); small.deleteFile();
         juce::FileOutputStream s (small);
         juce::PNGImageFormat().writeImageToStream (ed->createComponentSnapshot (ed->getLocalBounds(), true, 1.0f), s);
+
+        juce::String msg;                   // with a .scl two more knobs appear
+        dynamic_cast<SFTunePlayerProcessor*> (ed->getAudioProcessor())->loadTuningFile (juce::File (__FILE__).getSiblingFile ("assets/19edo.scl"), msg);
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (300);
+        juce::File scala (juce::String (argv[2]) + ".scl.png"); scala.deleteFile();
+        juce::FileOutputStream s2 (scala);
+        juce::PNGImageFormat().writeImageToStream (ed->createComponentSnapshot (ed->getLocalBounds(), true, 1.0f), s2);
     }
     std::printf ("snapshot %dx%d\n", img.getWidth(), img.getHeight());
     ed.reset();

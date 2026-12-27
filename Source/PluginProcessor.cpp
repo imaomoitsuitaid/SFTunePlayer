@@ -12,7 +12,7 @@ namespace ID
                               glideCurve = "glideCurve", glidePerOctave = "glidePerOctave", octave = "octave",
                               arpOn = "arpOn", arpMode = "arpMode", arpRate = "arpRate", arpLength = "arpLength", arpOctaves = "arpOctaves",
                               envLock = "envLock", arpLock = "arpLock", voicesLock = "voicesLock", octaveLock = "octaveLock",
-                              a4 = "a4", a4Link = "a4Link", detune = "detune";
+                              a4 = "a4", a4Link = "a4Link", detune = "detune", transpose = "transpose";
 
     // Everything a layer has for itself. Shared by all layers: the tuning (baseNote, baseFreq), the envelope and
     // the play mode / portamento, so that layered sounds behave like one instrument.
@@ -24,7 +24,7 @@ namespace ID
     static const juce::StringArray envelope { useFileEnv, attack, decay, sustain, release };
     static const juce::StringArray arpeggiator { arpOn, arpMode, arpRate, arpLength, arpOctaves };
     // Belong to the project and the player, never to a preset.
-    static const juce::StringArray notInPresets { a4, a4Link, detune };
+    static const juce::StringArray notInPresets { a4, a4Link, detune, transpose };
     static const juce::Identifier layersTree ("LAYERS"), layerTree ("LAYER");
 }
 
@@ -82,6 +82,9 @@ juce::AudioProcessorValueTreeState::ParameterLayout SFTunePlayerProcessor::creat
     p.push_back (std::make_unique<AudioParameterBool>  (ParameterID { ID::a4Link, 1 }, "Lock A4 Across Players", false));
     p.push_back (std::make_unique<AudioParameterFloat> (ParameterID { ID::detune, 1 }, "Detune", NormalisableRange<float> (-100.0f, 100.0f, 1.0f), 0.0f,
                      AudioParameterFloatAttributes().withLabel ("cents").withStringFromValueFunction ([] (float v, int) { return (v > 0.0f ? "+" : "") + String (roundToInt (v)) + " c"; })));
+
+    p.push_back (std::make_unique<AudioParameterInt> (ParameterID { ID::transpose, 1 }, "Transpose", -12, 12, 0,
+                     AudioParameterIntAttributes().withLabel ("st").withStringFromValueFunction ([] (int v, int) { return (v > 0 ? "+" : "") + String (v) + " st"; })));
 
     // ---- arpeggiator ----
     StringArray rateNames;
@@ -145,6 +148,7 @@ static EngineParams toEngineParams (Getter&& value)
     p.tuneSemis   = 12.0f * std::log2 (value (ID::a4) / 440.0f);
     p.detuneSemis = value (ID::detune) / 100.0f;
     p.bendRangeSemis = value (ID::bendRange);
+    p.transpose = juce::roundToInt (value (ID::transpose));
     p.octave    = juce::roundToInt (value (ID::octave));
     p.maxPoly   = juce::jlimit (1, 32, (int) value (ID::voices));
     p.glideTime = value (ID::glideTime);
@@ -981,6 +985,7 @@ void SFTunePlayerProcessor::resetTuning()
 
 juce::String SFTunePlayerProcessor::getTuningName() const { return tuning.name; }
 
+int SFTunePlayerProcessor::getTranspose() const { return juce::roundToInt (apvts.getRawParameterValue (ID::transpose)->load()); }
 int SFTunePlayerProcessor::getOctave() const { return juce::roundToInt (apvts.getRawParameterValue (ID::octave)->load()); }
 
 double SFTunePlayerProcessor::getKeyFrequency (int key) const

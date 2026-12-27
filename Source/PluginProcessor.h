@@ -133,8 +133,9 @@ public:
     bool tuningUsesBaseNote() const { return tuningKind == TuningKind::scala; }
     double getKeyFrequency (int key) const;     // from the tuning, without the octave setting
     int getOctave() const;
+    int getTranspose() const;                   // semitones
 
-    // ---- A4 and detune (kept with the project; presets neither store nor change them) ----
+    // ---- A4, detune and transpose (kept with the project; presets neither store nor change them) ----
     // Instances of one project with the A4 lock on always have the same A4.
     void setA4Link (bool on);                   // on: locks every instance of the project to this one's A4; off: only this one
     bool isA4Linked() const { return apvts.getRawParameterValue ("a4Link")->load() > 0.5f; }

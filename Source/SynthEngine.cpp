@@ -105,7 +105,7 @@ void SynthEngine::handleMidi (const juce::MidiMessage& m)
 
 int SynthEngine::regionKey (int note) const
 {
-    const int shifted = juce::jlimit (0, 127, note + 12 * params.octave);
+    const int shifted = juce::jlimit (0, 127, note + 12 * params.octave + params.transpose);
     if (shifted == note) return note;
     for (const auto& r : bank->presets[(size_t) presetIndex].regions)
         if (r.trigger == Trigger::attack && r.keyTrack != 0.0f && shifted >= r.loKey && shifted <= r.hiKey) return shifted;
@@ -185,7 +185,7 @@ void SynthEngine::noteOn (int ch, int note, int vel)
 
     for (const auto& r : preset.regions)
     {
-        const int key = r.keyTrack == 0.0f ? note : shiftedKey;     // unpitched sounds (drums) ignore the octave
+        const int key = r.keyTrack == 0.0f ? note : shiftedKey;     // unpitched sounds (drums) ignore octave and transpose
         if (r.trigger == Trigger::attack && key >= r.loKey && key <= r.hiKey && vel >= r.loVel && vel <= r.hiVel)
             startVoice (r, ch, note, vel, false, from);
     }
