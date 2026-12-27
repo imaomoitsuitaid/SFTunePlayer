@@ -18,6 +18,18 @@ def describe():             # what is on the screen, for the log
         if title and cls not in ("Progman", "Shell_TrayWnd"):
             print("  window:", repr(title), cls, [c[1] for c in windows(h) if c[1]][:14], flush=True)
 
+def answer():               # REAPER's own questions on a fresh install
+    wanted = ["&Yes"], ["Still Evaluating", "OK", "&OK", "Close", "Cancel", "&No"]
+    for h, title, cls in windows():
+        if cls != "#32770": continue
+        buttons = [c for c in windows(h) if c[2] == "Button"]
+        for name in wanted[0 if "Portable" in title else 1]:
+            hit = [b for b in buttons if b[1] == name]
+            if hit:
+                print("  answering", repr(title), "with", name, flush=True)
+                u.PostMessageW(hit[0][0], 0x00F5, 0, 0)
+                break
+
 def install(setup): subprocess.run([setup, "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"], check=True)
 
 def windows(parent=None):
@@ -37,6 +49,7 @@ install(old)
 p = start("make_project.lua")
 for i in range(90):
     time.sleep(1)
+    answer()
     if i in (5, 20, 60): print(f"after {i} s"); describe(); shot(f"make{i}.png")
     if (work / "song.rpp").exists(): time.sleep(3); break
 p.kill(); p.wait()
@@ -48,6 +61,7 @@ p = start("update.lua")
 clicked = False
 for i in range(120):
     time.sleep(1)
+    answer()
     if i in (6, 15, 40): print(f"after {i} s"); describe(); shot(f"update{i}.png")
     if (work / "click").exists() and not clicked:
         clicked = True
