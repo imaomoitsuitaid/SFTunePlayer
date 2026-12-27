@@ -200,6 +200,7 @@ int main (int argc, char** argv)
 {
     if (argc < 4) return 2;
     juce::ScopedJuceInitialiser_GUI init;
+    juce::SystemStats::setApplicationCrashHandler ([] (void*) { std::printf ("CRASH\n%s\n", juce::SystemStats::getStackBacktrace().toRawUTF8()); std::fflush (stdout); });
     if (juce::String (argv[1]) == "--update") return runUpdate (argc, argv);
 
     const juce::File bundle (argv[1]), other (argv[2]), assets (argv[3]);
@@ -311,8 +312,9 @@ int main (int argc, char** argv)
     ok (bad.first == 0 && bad.second == 4 && xmlText (getState (*c)) == before[2], "a broken file changes nothing");
     juce::File (junk.getFullPathName() + ".trying").deleteFile();
 
-    a.reset(); b.reset(); c.reset(); d.reset();
+    for (auto* p : { &a, &b, &c, &d }) { p->reset(); std::printf ("         removed\n"); std::fflush (stdout); }
     pump (200);
+    std::printf ("         loading again\n"); std::fflush (stdout);
     auto e = load (argv[1]);
     ok (e != nullptr, "loads again after all were removed");
     e.reset();

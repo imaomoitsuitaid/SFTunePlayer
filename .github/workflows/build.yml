@@ -45,6 +45,9 @@ jobs:
         run: cmake -B build -A x64 "-DSFTP_VERSION=${{ needs.version.outputs.version }}" "-DSFTP_GITHUB_REPO=${{ github.repository }}" -DSFTP_BUILD_HOTRELOAD_TEST=ON
 
       - name: Build
+        env:
+          CL: /Zi
+          LINK: /DEBUG
         run: cmake --build build --config Release --parallel --target SFTunePlayer_Bundle SFTunePlayer_Standalone HotReloadTest
 
       - name: Exchange the plug-in while it plays
