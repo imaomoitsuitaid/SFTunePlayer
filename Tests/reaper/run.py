@@ -13,6 +13,11 @@ def shot(name):
         "Add-Type -A System.Windows.Forms,System.Drawing; $b=[Windows.Forms.Screen]::PrimaryScreen.Bounds; $i=New-Object Drawing.Bitmap $b.Width,$b.Height;"
         f"[Drawing.Graphics]::FromImage($i).CopyFromScreen(0,0,0,0,$i.Size); $i.Save('{work / name}')"])
 
+def describe():             # what is on the screen, for the log
+    for h, title, cls in windows():
+        if title and cls not in ("Progman", "Shell_TrayWnd"):
+            print("  window:", repr(title), cls, [c[1] for c in windows(h) if c[1]][:14], flush=True)
+
 def install(setup): subprocess.run([setup, "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"], check=True)
 
 def windows(parent=None):
@@ -32,7 +37,7 @@ install(old)
 p = start("make_project.lua")
 for i in range(90):
     time.sleep(1)
-    if i in (5, 20, 60): shot(f"make{i}.png")
+    if i in (5, 20, 60): print(f"after {i} s"); describe(); shot(f"make{i}.png")
     if (work / "song.rpp").exists(): time.sleep(3); break
 p.kill(); p.wait()
 print((work / "make.log").read_text() if (work / "make.log").exists() else "no make.log")
@@ -43,7 +48,7 @@ p = start("update.lua")
 clicked = False
 for i in range(120):
     time.sleep(1)
-    if i in (6, 15, 40): shot(f"update{i}.png")
+    if i in (6, 15, 40): print(f"after {i} s"); describe(); shot(f"update{i}.png")
     if (work / "click").exists() and not clicked:
         clicked = True
         shot("before.png")
