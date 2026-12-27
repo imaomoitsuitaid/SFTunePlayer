@@ -640,6 +640,15 @@ int main (int argc, char** argv)
                 auto is = [] (float a, float b) { return std::abs (a - b) < 0.05f; };
                 auto a = player (projectA), b = player (projectA), other = player (projectB);
                 pump (250);
+                {
+                    juce::Slider* knob = nullptr;
+                    for (auto* c : ed->getChildren()) if (auto* k = dynamic_cast<juce::Slider*> (c)) if (k->getTooltip().startsWith ("Reference pitch")) knob = k;
+                    auto at = [&] (double pos) { knob->setValue (knob->proportionOfLengthToValue (pos), juce::sendNotificationSync); return sp->getPitchOffset() * 100.0; };
+                    const double left = at (0), right = at (1), quarter = at (0.25), middle = at (0.5);
+                    std::printf ("         A4 knob: %.2f / %.2f / %.2f / %.2f cents\n", left, quarter, middle, right);
+                    ok (std::abs (left + 50) < 0.01 && std::abs (right - 50) < 0.01 && std::abs (quarter + 25) < 0.25 && std::abs (middle) < 0.001 && is (get ("a4"), 440),
+                        "A4 knob: -50 cents at the left end, 440 Hz in the middle, +50 at the right end");
+                }
                 put (P (a), "a4", 442);
                 ok (is (val (P (a), "a4"), 442) && is (val (P (b), "a4"), 440), "A4 unlocked: each player for itself");
                 P (a)->setA4Link (true); pump (50);
@@ -672,9 +681,9 @@ int main (int argc, char** argv)
 
                 set ("detune", -7); sp->saveQuickPreset (100);
                 ok (! sp->settings->getSlotXml (100).contains ("a4") && ! sp->settings->getSlotXml (100).contains ("detune"), "presets do not contain A4 and detune");
-                set ("a4", 415); set ("detune", 20); while (sp->getNumLayers() > 1) sp->removeLayer (1);
+                set ("a4", 430); set ("detune", 20); while (sp->getNumLayers() > 1) sp->removeLayer (1);
                 for (int slot : { 100, 0, 8 }) { sp->recallQuickPreset (slot); settle(); }
-                ok (is (get ("a4"), 415) && is (get ("detune"), 20) && sp->isA4Linked() && is (val (P (a), "a4"), 415), "presets do not change them");
+                ok (is (get ("a4"), 430) && is (get ("detune"), 20) && sp->isA4Linked() && is (val (P (a), "a4"), 430), "presets do not change them");
                 sp->settings->clearSlot (100);
                 sp->setA4Link (false); set ("a4", 440); set ("detune", 0);
             }

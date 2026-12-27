@@ -408,7 +408,7 @@ SFTunePlayerEditor::SFTunePlayerEditor (SFTunePlayerProcessor& p)
     setupKnob (baseFreq, "baseFreq", "Base Freq (Hz)");
     setupKnob (a4,      "a4",      "A4 (Hz)");
     setupKnob (detune,  "detune",  "Detune");
-    a4.slider.setTooltip ("Reference pitch, normally A = 440 Hz. Presets do not change it.");
+    a4.slider.setTooltip ("Reference pitch: A = 440 Hz in the middle, 50 cents lower / higher at the ends. Double-click = 440. Presets do not change it.");
     detune.slider.setTooltip ("In cents, for this player only. Presets do not change it.");
     addAndMakeVisible (a4LinkToggle);
     a4LinkToggle.setColour (juce::ToggleButton::textColourId, Colours::text);

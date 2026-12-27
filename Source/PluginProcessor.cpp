@@ -72,7 +72,12 @@ juce::AudioProcessorValueTreeState::ParameterLayout SFTunePlayerProcessor::creat
     p.push_back (std::make_unique<AudioParameterBool> (ParameterID { ID::octaveLock, 1 }, "Lock Octave", false));
     p.push_back (std::make_unique<AudioParameterBool> (ParameterID { ID::arpLock, 1 }, "Lock Arpeggiator", false));
 
-    p.push_back (std::make_unique<AudioParameterFloat> (ParameterID { ID::a4, 1 }, "A4 Frequency", NormalisableRange<float> (380.0f, 500.0f, 0.1f), 440.0f,
+    // A4: 440 Hz in the middle, 50 cents to either side, even in cents; in steps of 0.1 Hz except for the two ends
+    const NormalisableRange<float> a4Range (440.0f * std::exp2 (-50.0f / 1200.0f), 440.0f * std::exp2 (50.0f / 1200.0f),
+        [] (float, float, float pos) { return 440.0f * std::exp2 ((pos * 100.0f - 50.0f) / 1200.0f); },
+        [] (float, float, float hz)  { return jlimit (0.0f, 1.0f, (1200.0f * std::log2 (hz / 440.0f) + 50.0f) / 100.0f); },
+        [] (float lo, float hi, float hz) { return hz < lo + 0.05f ? lo : hz > hi - 0.05f ? hi : std::round (hz * 10.0f) / 10.0f; });
+    p.push_back (std::make_unique<AudioParameterFloat> (ParameterID { ID::a4, 1 }, "A4 Frequency", a4Range, 440.0f,
                      AudioParameterFloatAttributes().withLabel ("Hz").withStringFromValueFunction ([] (float v, int) { return String (v, 1) + " Hz"; })));
     p.push_back (std::make_unique<AudioParameterBool>  (ParameterID { ID::a4Link, 1 }, "Lock A4 Across Players", false));
     p.push_back (std::make_unique<AudioParameterFloat> (ParameterID { ID::detune, 1 }, "Detune", NormalisableRange<float> (-100.0f, 100.0f, 1.0f), 0.0f,
