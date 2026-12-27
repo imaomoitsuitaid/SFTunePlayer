@@ -363,7 +363,7 @@ class ComponentProxy final : public Vst::IComponent, public Vst::IAudioProcessor
 {
 public:
     ComponentProxy (const TUID cid, Ref<Vst::IComponent> c) { std::memcpy (classId, cid, sizeof (TUID)); in.set (c); const Guard g (shell().lock); shell().components.push_back (this); }
-    ~ComponentProxy() { const Guard g (shell().lock); auto& v = shell().components; v.erase (std::remove (v.begin(), v.end(), this), v.end()); }
+    ~ComponentProxy();
 
     HR_REFCOUNT
     tresult PLUGIN_API queryInterface (const TUID iid, void** obj) override
@@ -697,6 +697,14 @@ public:
     bool initialised = false;
 };
 
+ComponentProxy::~ComponentProxy()
+{
+    const Guard g (shell().lock);
+    if (partner != nullptr) partner->partner = nullptr;
+    auto& v = shell().components;
+    v.erase (std::remove (v.begin(), v.end(), this), v.end());
+}
+
 ViewProxy::ViewProxy (ControllerProxy& c, const char* n, Ref<IPlugView> v) : owner (&c), name (n) { in.set (v); const Guard g (shell().lock); c.views.push_back (this); }
 ViewProxy::~ViewProxy()
 {
@@ -708,7 +716,13 @@ ViewProxy::~ViewProxy()
 // ---- who belongs to whom ----
 // Normally the host connects the two proxies directly. A host may also put its own object in between; then the message
 // that the controller sends while it is being connected arrives at its component and shows the pair.
-void pair (ComponentProxy& a, ControllerProxy& b) { a.partner = &b; b.partner = &a; }
+void pair (ComponentProxy& a, ControllerProxy& b)
+{
+    if (a.partner != nullptr) a.partner->partner = nullptr;
+    if (b.partner != nullptr) b.partner->partner = nullptr;
+    a.partner = &b;
+    b.partner = &a;
+}
 
 Ref<Vst::IConnectionPoint> behind (Vst::IConnectionPoint* other, ComponentProxy** comp, ControllerProxy** ctrl)
 {
