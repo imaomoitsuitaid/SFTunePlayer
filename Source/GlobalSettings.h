@@ -152,6 +152,8 @@ public:
     bool previewEnabled() const { return file().getBoolValue ("preview", true); }
     void setPreviewEnabled (bool b) { file().setValue ("preview", b); sendChangeMessage(); }
 
+    void saveNow() { file().saveIfNeeded(); }
+
 private:
     static constexpr const char* slotKeys[] { "slot", "slotName", "slotFolder", "slotStar" };       // each followed by the number
     void set (const juce::String& key, const juce::String& value) { if (value.isEmpty()) file().removeValue (key); else file().setValue (key, value); }

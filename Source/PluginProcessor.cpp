@@ -107,6 +107,7 @@ SFTunePlayerProcessor::SFTunePlayerProcessor()
     a4Index = apvts.getParameter (ID::a4)->getParameterIndex();
     instances->all.push_back (this);
     for (auto* prm : getParameters()) prm->addListener (this);
+    HotReloadCore::beforeSwitch = [] { juce::SharedResourcePointer<GlobalSettings>()->saveNow(); };
     startTimerHz (10);
 }
 
@@ -588,6 +589,7 @@ void SFTunePlayerProcessor::parameterGestureChanged (int index, bool starting)
 {
     if (! juce::MessageManager::existsAndIsCurrentThread()) return;
     // turning the mouse wheel is a row of tiny gestures: one step for all of them
+    if (index == a4Index) movingA4 = starting;
     const auto now = juce::Time::getMillisecondCounter();
     if (starting && ! (index == lastGestureParam && now - lastGestureTime < 700))
     {
@@ -1051,8 +1053,8 @@ void SFTunePlayerProcessor::setA4Link (bool on)
 void SFTunePlayerProcessor::parameterValueChanged (int index, float)
 {
     if (index != a4Index || applyingState || ! isA4Linked()) return;
-    if (juce::MessageManager::existsAndIsCurrentThread()) shareA4();
-    else a4Moved = true;                    // automation: the timer passes it on
+    if (movingA4 && juce::MessageManager::existsAndIsCurrentThread()) shareA4();
+    else a4Moved = true;                    // set by the host (on any thread): it would miss changes made from inside its own call, so the timer passes it on
 }
 
 void SFTunePlayerProcessor::timerCallback()

@@ -59,7 +59,8 @@ target_sources(SFTunePlayer PRIVATE
     Source/SFZLoader.cpp
     Source/Tuning.cpp
     Source/TuningLink.cpp
-    Source/UpdateChecker.cpp)
+    Source/UpdateChecker.cpp
+    HotReload/HotReloadCore.cpp)
 
 target_compile_definitions(SFTunePlayer PUBLIC
     SFTP_GITHUB_REPO="${SFTP_GITHUB_REPO}"
@@ -79,21 +80,26 @@ target_link_libraries(SFTunePlayer
     PRIVATE
         juce::juce_audio_utils
         juce::juce_audio_formats
+        juce::juce_cryptography
         juce_vst3_headers
     PUBLIC
         juce::juce_recommended_config_flags
         juce::juce_recommended_lto_flags
         juce::juce_recommended_warning_flags)
 
+# ---- What is shipped: the shell that the DAW loads, with the plug-in as an exchangeable file next to it ----
+include(HotReload/HotReload.cmake)
+hot_reload_bundle(SFTunePlayer "SF Tune Player" ${SFTP_VERSION})
+
 # ---- Offline test tool (renders notes and checks pitch); not needed for the plugin ----
 option(SFTP_BUILD_TESTS "Build the command-line engine test" OFF)
 if(SFTP_BUILD_TESTS)
     juce_add_console_app(EngineTest PRODUCT_NAME "EngineTest")
     target_sources(EngineTest PRIVATE
-        Tests/EngineTest.cpp Source/UpdateChecker.cpp Source/SynthEngine.cpp Source/SF2Loader.cpp Source/SFZLoader.cpp Source/Tuning.cpp)
+        Tests/EngineTest.cpp Source/UpdateChecker.cpp HotReload/HotReloadCore.cpp Source/SynthEngine.cpp Source/SF2Loader.cpp Source/SFZLoader.cpp Source/Tuning.cpp)
     target_include_directories(EngineTest PRIVATE Source)
     target_compile_definitions(EngineTest PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
-    target_link_libraries(EngineTest PRIVATE juce::juce_audio_formats juce::juce_audio_basics juce::juce_core juce::juce_events
+    target_link_libraries(EngineTest PRIVATE juce::juce_audio_formats juce::juce_audio_basics juce::juce_core juce::juce_events juce::juce_cryptography
                           PUBLIC juce::juce_recommended_config_flags)
 endif()
 
@@ -103,6 +109,16 @@ if(SFTP_BUILD_TESTS)
     target_compile_definitions(HostTest PRIVATE JUCE_PLUGINHOST_VST3=1 JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0
         JUCE_USE_XRANDR=0 JUCE_USE_XINERAMA=0 JUCE_USE_XCURSOR=0 JUCE_USE_XSHM=0 JUCE_USE_XRENDER=0 JUCE_ALSA=0 JUCE_JACK=0)
     target_link_libraries(HostTest PRIVATE juce::juce_audio_processors PUBLIC juce::juce_recommended_config_flags)
+endif()
+
+# plug-in + shell as built, exchanged while playing; also runs on Windows in GitHub Actions
+option(SFTP_BUILD_HOTRELOAD_TEST "Build only the test of the exchange without a restart" ${SFTP_BUILD_TESTS})
+if(SFTP_BUILD_HOTRELOAD_TEST)
+    juce_add_console_app(HotReloadTest PRODUCT_NAME "HotReloadTest")
+    target_sources(HotReloadTest PRIVATE Tests/HotReloadTest.cpp)
+    target_compile_definitions(HotReloadTest PRIVATE JUCE_PLUGINHOST_VST3=1 JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_MODAL_LOOPS_PERMITTED=1
+        JUCE_USE_XRANDR=0 JUCE_USE_XINERAMA=0 JUCE_USE_XCURSOR=0 JUCE_USE_XSHM=0 JUCE_USE_XRENDER=0 JUCE_ALSA=0 JUCE_JACK=0)
+    target_link_libraries(HotReloadTest PRIVATE juce::juce_audio_processors PUBLIC juce::juce_recommended_config_flags)
 endif()
 
 if(SFTP_BUILD_TESTS)

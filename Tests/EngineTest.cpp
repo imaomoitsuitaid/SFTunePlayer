@@ -558,11 +558,15 @@ int main (int argc, char** argv)
     {
         const char* json = R"({"tag_name":"v1.0.3","html_url":"https://github.com/x/y/releases/tag/v1.0.3","body":"fix",
             "assets":[{"name":"SFTunePlayer-macOS.zip","browser_download_url":"https://e/mac.zip"},
-                      {"name":"SFTunePlayer-Setup.exe","browser_download_url":"https://e/setup.exe"}]})";
+                      {"name":"SFTunePlayer-Setup.exe","browser_download_url":"https://e/setup.exe"},
+                      {"name":"core1","size":12345678,"digest":"sha256:ABcd","browser_download_url":"https://e/core1"}]})";
         ReleaseInfo r;
         const bool ok = UpdateUtils::parseLatestRelease (json, r);
         checkTrue ("parse release JSON (version, installer asset)", ok && r.version == "1.0.3" && r.installerUrl == "https://e/setup.exe",
                    r.version + " " + r.installerUrl);
+        checkTrue ("no core unless asked for", r.coreUrl.isEmpty());
+        checkTrue ("core for this shell", UpdateUtils::parseLatestRelease (json, r, "core1") && r.coreUrl == "https://e/core1" && r.coreSize == 12345678 && r.coreSha256 == "abcd");
+        checkTrue ("no core for another shell", UpdateUtils::parseLatestRelease (json, r, "core2") && r.coreUrl.isEmpty() && r.installerUrl.isNotEmpty());
         checkTrue ("reject non-release JSON", ! UpdateUtils::parseLatestRelease (R"({"message":"Not Found"})", r));
     }
 

@@ -1,4 +1,6 @@
 #include "UpdateChecker.h"
+#include "../HotReload/HotReloadCore.h"
+#include <juce_cryptography/juce_cryptography.h>
 
 #ifndef SFTP_GITHUB_REPO
  #define SFTP_GITHUB_REPO ""
@@ -33,7 +35,16 @@ bool UpdateUtils::isNewer (const juce::String& a, const juce::String& b)
     return false;
 }
 
-bool UpdateUtils::parseLatestRelease (const juce::String& json, ReleaseInfo& out)
+juce::String UpdateUtils::coreAssetName (int shellAbi)
+{
+   #if JUCE_WINDOWS
+    return "SFTunePlayer-Core" + juce::String (shellAbi) + "-win64.dll";
+   #else
+    return "SFTunePlayer-Core" + juce::String (shellAbi) + "-linux64.so";
+   #endif
+}
+
+bool UpdateUtils::parseLatestRelease (const juce::String& json, ReleaseInfo& out, const juce::String& coreAsset)
 {
     const auto v = juce::JSON::parse (json);
     auto* obj = v.getDynamicObject();
@@ -43,15 +54,19 @@ bool UpdateUtils::parseLatestRelease (const juce::String& json, ReleaseInfo& out
     out.pageUrl = obj->getProperty ("html_url").toString();
     out.notes   = obj->getProperty ("body").toString().substring (0, 400);
     out.installerUrl = {};
+    out.coreUrl = {}; out.coreSha256 = {}; out.coreSize = 0;
 
     if (auto* assets = obj->getProperty ("assets").getArray())
         for (auto& a : *assets)
         {
             const auto name = a["name"].toString();
-            if (name.endsWithIgnoreCase (".exe") && name.containsIgnoreCase ("setup"))
-            {
+            if (out.installerUrl.isEmpty() && name.endsWithIgnoreCase (".exe") && name.containsIgnoreCase ("setup"))
                 out.installerUrl = a["browser_download_url"].toString();
-                break;
+            if (coreAsset.isNotEmpty() && name == coreAsset)
+            {
+                out.coreUrl    = a["browser_download_url"].toString();
+                out.coreSize   = (juce::int64) a["size"];
+                out.coreSha256 = a["digest"].toString().fromFirstOccurrenceOf ("sha256:", false, true).toLowerCase();
             }
         }
     return out.version.isNotEmpty();
@@ -92,6 +107,12 @@ void UpdateChecker::checkNow()
 void UpdateChecker::downloadAndInstall()
 {
     if (getState() != State::updateAvailable || isThreadRunning()) return;
+    if (getLatest().coreUrl.isNotEmpty() && ! coreFailed)
+    {
+        wantDownload = true;
+        startThread();
+        return;
+    }
    #if JUCE_WINDOWS
     if (getLatest().installerUrl.isNotEmpty())
     {
@@ -113,7 +134,8 @@ bool UpdateChecker::doCheck()
 {
     setState (State::checking, "Checking for updates...");
 
-    const juce::URL url ("https://api.github.com/repos/" + repository() + "/releases/latest");
+    // (the environment variable is for the tests, which bring their own release)
+    const juce::URL url (juce::SystemStats::getEnvironmentVariable ("SFTP_RELEASE_API", "https://api.github.com/repos/" + repository() + "/releases/latest"));
     int status = 0;
     auto stream = url.createInputStream (juce::URL::InputStreamOptions (juce::URL::ParameterHandling::inAddress)
                                              .withConnectionTimeoutMs (6000)
@@ -126,7 +148,8 @@ bool UpdateChecker::doCheck()
     }
 
     ReleaseInfo info;
-    if (! UpdateUtils::parseLatestRelease (stream->readEntireStreamAsString(), info))
+    if (! UpdateUtils::parseLatestRelease (stream->readEntireStreamAsString(), info,
+                                          HotReloadCore::shellAbi() > 0 ? UpdateUtils::coreAssetName (HotReloadCore::shellAbi()) : juce::String()))
     {
         setState (State::failed, "v" + currentVersion() + " (could not read release info)");
         return false;
@@ -148,35 +171,16 @@ bool UpdateChecker::doDownload()
 
     const auto info = getLatest();
     setState (State::downloading, "Downloading v" + info.version + "...");
+    if (info.coreUrl.isNotEmpty() && ! coreFailed) return downloadCore (info);
 
     auto target = juce::File::getSpecialLocation (juce::File::tempDirectory)
                       .getChildFile ("SFTunePlayer-Setup-" + info.version + ".exe");
-    target.deleteFile();
-
-    int status = 0;
-    auto in = juce::URL (info.installerUrl).createInputStream (
-                  juce::URL::InputStreamOptions (juce::URL::ParameterHandling::inAddress)
-                      .withConnectionTimeoutMs (15000).withStatusCode (&status).withNumRedirectsToFollow (8)
-                      .withExtraHeaders ("User-Agent: SFTunePlayer"));
-    if (in == nullptr || status != 200)
+    if (! download (info.installerUrl, target))
     {
+        if (threadShouldExit()) return false;
         setState (State::updateAvailable, "Download failed - opening the release page instead");
         juce::MessageManager::callAsync ([u = info.pageUrl] { juce::URL (u).launchInDefaultBrowser(); });
         return false;
-    }
-
-    {
-        juce::FileOutputStream out (target);
-        if (! out.openedOk()) { setState (State::failed, "Cannot write " + target.getFullPathName()); return false; }
-        juce::HeapBlock<char> buf (65536);
-        for (;;)
-        {
-            if (threadShouldExit()) { out.flush(); target.deleteFile(); return false; }
-            const auto n = in->read (buf.get(), 65536);
-            if (n <= 0) break;
-            out.write (buf.get(), (size_t) n);
-        }
-        out.flush();
     }
 
     if (target.getSize() < 100 * 1024)   // an installer is never this small: probably an error page
@@ -189,5 +193,68 @@ bool UpdateChecker::doDownload()
     // The installer closes / waits for the DAW itself (it uses the Windows Restart Manager).
     juce::MessageManager::callAsync ([target] { target.startAsProcess(); });
     setState (State::launched, "Installer started - after it finishes, restart your DAW to use the new version");
+    return true;
+}
+
+bool UpdateChecker::download (const juce::String& address, const juce::File& target)
+{
+    target.deleteFile();
+    int status = 0;
+    auto in = juce::URL (address).createInputStream (
+                  juce::URL::InputStreamOptions (juce::URL::ParameterHandling::inAddress)
+                      .withConnectionTimeoutMs (15000).withStatusCode (&status).withNumRedirectsToFollow (8)
+                      .withExtraHeaders ("User-Agent: SFTunePlayer"));
+    if (in == nullptr || status != 200) return false;
+
+    juce::FileOutputStream out (target);
+    if (! out.openedOk()) return false;
+    juce::HeapBlock<char> buf (65536);
+    bool ok = true;
+    for (;;)
+    {
+        if (threadShouldExit()) { ok = false; break; }
+        const auto n = in->read (buf.get(), 65536);
+        if (n < 0) ok = false;
+        if (n <= 0) break;
+        if (! out.write (buf.get(), (size_t) n)) { ok = false; break; }
+    }
+    out.flush();
+    return ok && out.getStatus().wasOk();
+}
+
+// Fetches the new plug-in into the shell's folder and has the shell exchange it in every running instance.
+bool UpdateChecker::downloadCore (const ReleaseInfo& info)
+{
+    auto intact = [&info] (const juce::File& f)
+    {
+        return f.existsAsFile() && f.getSize() == info.coreSize && f.getSize() > 100 * 1024
+            && (info.coreSha256.isEmpty() || juce::SHA256 (f).toHexString() == info.coreSha256);
+    };
+    const auto folder = HotReloadCore::downloadFolder ("SF Tune Player");
+    const auto core = folder.getChildFile (HotReloadCore::coreFileName (info.version));
+    folder.createDirectory();
+
+    if (! intact (core))                    // (another DAW may have fetched it already)
+    {
+        const auto part = folder.getNonexistentChildFile ("download", ".part", false);
+        const bool ok = download (info.coreUrl, part) && intact (part) && part.moveFileTo (core);
+        if (! ok)
+        {
+            part.deleteFile();
+            if (threadShouldExit()) return false;
+            coreFailed = true;
+            setState (State::updateAvailable, "Download failed - click again to use the installer");
+            return false;
+        }
+    }
+
+    juce::MessageManager::callAsync ([core]
+    {
+        juce::SharedResourcePointer<UpdateChecker> self;        // the editor and the processor are gone after a successful switch
+        self->stopThread (8000);
+        if (HotReloadCore::switchTo (core)) return;
+        self->coreFailed = true;
+        self->setState (State::updateAvailable, "Could not switch while running - click again to use the installer");
+    });
     return true;
 }

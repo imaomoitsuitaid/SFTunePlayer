@@ -42,23 +42,53 @@ jobs:
 
       - name: Configure
         # quoted: PowerShell splits an unquoted -DX=1.2.0 at the first dot, which built the plug-in as "v1"
-        run: cmake -B build -A x64 "-DSFTP_VERSION=${{ needs.version.outputs.version }}" "-DSFTP_GITHUB_REPO=${{ github.repository }}"
+        run: cmake -B build -A x64 "-DSFTP_VERSION=${{ needs.version.outputs.version }}" "-DSFTP_GITHUB_REPO=${{ github.repository }}" -DSFTP_BUILD_HOTRELOAD_TEST=ON
 
       - name: Build
-        run: cmake --build build --config Release --parallel --target SFTunePlayer_VST3 SFTunePlayer_Standalone
+        run: cmake --build build --config Release --parallel --target SFTunePlayer_Bundle SFTunePlayer_Standalone HotReloadTest
+
+      - name: Exchange the plug-in while it plays
+        shell: bash
+        timeout-minutes: 5
+        run: |
+          mkdir -p t/cores t/other t/cores2 shots
+          core=$(ls build/bundle/core/*.dll); cp "$core" t/other/core-99.0.0.dll
+          test=$(ls build/HotReloadTest_artefacts/Release/HotReloadTest.exe)
+          bundle="$(cygpath -w "$PWD/build/bundle/SF Tune Player.vst3")"; assets="$(cygpath -w "$PWD/Tests/assets")"
+          HOTRELOAD_CORES="$(cygpath -w "$PWD/t/cores")" "$test" "$bundle" "$(cygpath -w "$PWD/t/other/core-99.0.0.dll")" "$assets" "" "$(cygpath -w "$PWD/shots/exchange.png")"
+
+      - name: Click "Update now"
+        shell: bash
+        timeout-minutes: 3
+        run: |
+          abi=$(sed -n 's/^#define HOTRELOAD_ABI //p' HotReload/HotReload.h | tr -d '\r')
+          python Tests/release_server.py build/bundle/core/*.dll "SFTunePlayer-Core$abi-win64.dll" 99.0.0 8765 & server=$!
+          export SFTP_RELEASE_API=http://127.0.0.1:8765/latest HOTRELOAD_CORES="$(cygpath -w "$PWD/t/cores2")"
+          code=0
+          build/HotReloadTest_artefacts/Release/HotReloadTest.exe --update "$(cygpath -w "$PWD/build/bundle/SF Tune Player.vst3")" "$(cygpath -w "$PWD/Tests/assets")" "$(cygpath -w "$PWD/shots/update.png")" || code=$?
+          ls -la t/cores2; kill $server; exit $code
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: test-screenshots
+          path: shots
 
       - name: Build installer
         shell: pwsh
         run: |
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
           if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress | Out-Null }
-          & $iscc "/DAppVersion=${{ needs.version.outputs.version }}" "/DBuildDir=$PWD\build\SFTunePlayer_artefacts\Release" installer\SFTunePlayer.iss
+          & $iscc "/DAppVersion=${{ needs.version.outputs.version }}" "/DBuildDir=$PWD\build\SFTunePlayer_artefacts\Release" "/DBundleDir=$PWD\build\bundle" installer\SFTunePlayer.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # the plug-in alone, for "Update now" without a restart; the number says which shells can run it
+          $abi = (Select-String -Path HotReload\HotReload.h -Pattern "^#define HOTRELOAD_ABI (\d+)").Matches[0].Groups[1].Value
+          Copy-Item build\bundle\core\*.dll "dist\SFTunePlayer-Core$abi-win64.dll"
 
       - uses: actions/upload-artifact@v4
         with:
           name: SFTunePlayer-Windows
-          path: dist/SFTunePlayer-Setup.exe
+          path: dist/*
 
   release:
     needs: [version, windows]
@@ -67,6 +97,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
+          name: SFTunePlayer-Windows
           path: out
           merge-multiple: true
       - uses: softprops/action-gh-release@v2

@@ -4,6 +4,7 @@
 #include "SynthEngine.h"
 #include "GlobalSettings.h"
 #include "TuningLink.h"
+#include "../HotReload/HotReloadCore.h"
 #include <functional>
 #include <map>
 
@@ -167,6 +168,7 @@ private:
     float getA4() const;
     void shareA4();
     void joinLinkedInstances();
+    bool movingA4 = false;                                      // the knob is being held
     std::atomic<bool> a4Moved { false }, applyingState { false };
     bool settled = false;                                       // had its first state, or is a fresh instance that has looked for others
     int a4Index = -1;
