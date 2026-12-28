@@ -1,8 +1,8 @@
-# Windows: real REAPER, old release -> project -> new release -> "Update now" while playing.
-#   run.py <reaper.exe> <old setup.exe> <new setup.exe> <core dll> <core asset name> <work dir>
+# Windows: real REAPER, latest release -> project -> "Update now" to this build while playing.
+#   run.py <reaper.exe> <setup.exe of the latest release> <core dll> <core asset name> <work dir>
 import ctypes, os, pathlib, subprocess, sys, time
 from ctypes import wintypes
-reaper, old, new, core, asset, work = sys.argv[1:7]
+reaper, old, core, asset, work = sys.argv[1:6]
 here = pathlib.Path(__file__).parent
 work = pathlib.Path(work); work.mkdir(parents=True, exist_ok=True)
 u = ctypes.windll.user32
@@ -55,7 +55,6 @@ for i in range(90):
 p.kill(); p.wait()
 print((work / "make.log").read_text() if (work / "make.log").exists() else "no make.log")
 
-install(new)
 server = subprocess.Popen([sys.executable, str(here.parent / "release_server.py"), core, asset, "99.0.0", "8765"])
 p = start("update.lua")
 clicked = False
