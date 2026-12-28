@@ -63,6 +63,7 @@ jobs:
         run: |
           abi=$(sed -n 's/^#define HOTRELOAD_ABI //p' HotReload/HotReload.h | tr -d '\r')
           python Tests/release_server.py build/bundle/core/*.dll "SFTunePlayer-Core$abi-win64.dll" 99.0.0 8765 & server=$!
+          curl -sSf --retry 30 --retry-delay 1 --retry-connrefused -o /dev/null http://127.0.0.1:8765/latest       # it must be up before the editor asks it
           export SFTP_RELEASE_API=http://127.0.0.1:8765/latest HOTRELOAD_CORES="$(cygpath -w "$PWD/t/cores2")"
           code=0
           build/HotReloadTest_artefacts/Release/HotReloadTest.exe --update "$(cygpath -w "$PWD/build/bundle/SF Tune Player.vst3")" "$(cygpath -w "$PWD/Tests/assets")" "$(cygpath -w "$PWD/shots/update.png")" || code=$?
