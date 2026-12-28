@@ -148,6 +148,56 @@ public:
     }
     void setLibraryFolder (const juce::File& f) { file().setValue ("libraryFolder", f.getFullPathName()); }
 
+    // ---- tuning files that were loaded once ----
+    // Copies are kept next to the settings, so a tuning stays available when the original is moved or deleted.
+    const juce::StringArray& getTunings() const { return tunings; }                  // full paths of the copies, sorted
+    juce::File tuningFolder() const { return file().getFile().getSiblingFile ("tunings"); }
+    // chosen: by the user; a tuning that merely comes with a project or preset is not put back once removed from the list.
+    // kbm: a mapping that was loaded on top of a .scl. The pair is kept as two files of the same name, which load together.
+    void rememberTuning (const juce::File& f, bool chosen, const juce::File& kbm = {})
+    {
+        const auto folder = tuningFolder();
+        if (f.isAChildOf (folder) && kbm == juce::File()) return;
+        const auto mapping = kbm != juce::File() ? kbm : f.withFileExtension ("kbm");
+        const bool hasMapping = f.hasFileExtension ("scl") && mapping.existsAsFile();
+        const auto name = f.getFileNameWithoutExtension() + (kbm != juce::File() ? " + " + kbm.getFileNameWithoutExtension() : juce::String());
+
+        auto copy = folder.getChildFile (name + f.getFileExtension());
+        for (int n = 2; copy.exists(); ++n)
+        {
+            const auto other = copy.withFileExtension ("kbm");
+            if (copy.hasIdenticalContentTo (f) && other.existsAsFile() == hasMapping && (! hasMapping || other.hasIdenticalContentTo (mapping))) break;
+            copy = folder.getChildFile (name + " (" + juce::String (n) + ")" + f.getFileExtension());
+        }
+        if (copy.exists())
+        {
+            if (! chosen) return;
+        }
+        else
+        {
+            folder.createDirectory();
+            if (! f.copyFileTo (copy)) return;
+            if (hasMapping) mapping.copyFileTo (copy.withFileExtension ("kbm"));
+        }
+        if (tunings.contains (copy.getFullPathName())) return;
+        storeTunings ([&] (juce::StringArray& list) { list.addIfNotAlreadyThere (copy.getFullPathName()); });
+    }
+    // Only from the list: projects may still use the copy.
+    void forgetTuning (const juce::String& path) { storeTunings ([&] (juce::StringArray& list) { list.removeString (path); }); }
+    // For a file that is gone from where it was: the copy with its name
+    juce::File findTuning (const juce::File& f) const
+    {
+        if (f == juce::File() || f.existsAsFile()) return f;
+        const auto copy = tuningFolder().getChildFile (f.getFileName());
+        return copy.existsAsFile() ? copy : f;
+    }
+    juce::File findMappedTuning (const juce::File& f, const juce::File& kbm) const
+    {
+        return tuningFolder().getChildFile (f.getFileNameWithoutExtension() + " + " + kbm.getFileNameWithoutExtension() + ".scl");
+    }
+    juce::File getTuningBrowseFolder() const { return juce::File (file().getValue ("tuningBrowseFolder")); }
+    void setTuningBrowseFolder (const juce::File& f) { file().setValue ("tuningBrowseFolder", f.getFullPathName()); }
+
     // ---- preview ----
     bool previewEnabled() const { return file().getBoolValue ("preview", true); }
     void setPreviewEnabled (bool b) { file().setValue ("preview", b); sendChangeMessage(); }
@@ -158,6 +208,14 @@ private:
     static constexpr const char* slotKeys[] { "slot", "slotName", "slotFolder", "slotStar" };       // each followed by the number
     void set (const juce::String& key, const juce::String& value) { if (value.isEmpty()) file().removeValue (key); else file().setValue (key, value); }
     void changed() { readLists(); sendChangeMessage(); }
+    template <typename Fn> void storeTunings (Fn&& change)
+    {
+        auto list = tunings;
+        change (list);
+        list.sortNatural();
+        set ("tunings", list.joinIntoString ("\n"));
+        changed();
+    }
     void storeFolders (juce::StringArray list, const juce::String& added = {})
     {
         list.add (added);
@@ -173,6 +231,7 @@ private:
         read (favouritePresets, "favouritePresets");
         read (randomExcluded, "randomExcluded");
         read (presetFolders, "presetFolders");
+        read (tunings, "tunings");
         slots.clear();
         for (auto& key : file().getAllProperties().getAllKeys())
         {
@@ -189,6 +248,6 @@ private:
     {
         return f.getFullPathName() + "|" + presetName.replaceCharacters ("\r\n", "  ");
     }
-    juce::StringArray favourites, favouritePresets, randomExcluded, presetFolders;
+    juce::StringArray favourites, favouritePresets, randomExcluded, presetFolders, tunings;
     std::vector<int> slots;
 };

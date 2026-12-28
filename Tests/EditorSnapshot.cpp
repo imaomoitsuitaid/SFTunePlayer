@@ -688,6 +688,112 @@ int main (int argc, char** argv)
                 sp->setA4Link (false); set ("a4", 440); set ("detune", 0); set ("transpose", 0);
             }
 
+            // tuning files stay in a list; the tuning shared by locked instances of one project
+            {
+                int projectA = 0, projectB = 0;
+                const auto assets = juce::File (__FILE__).getSiblingFile ("assets");
+                const auto e17 = assets.getChildFile ("17 equal divisions of 2_1.tun"), e19 = assets.getChildFile ("19 equal divisions of 2_1.scl"), e31 = assets.getChildFile ("31 equal divisions of 2_1 (2).scl");
+                auto P = [] (std::unique_ptr<juce::AudioProcessor>& q) { return dynamic_cast<SFTunePlayerProcessor*> (q.get()); };
+                auto player = [&] (int& project) { std::unique_ptr<juce::AudioProcessor> q (createPluginFilter()); P (q)->findProject = [&project] { return (void*) &project; }; return q; };
+                auto put = [] (SFTunePlayerProcessor* q, const char* id, float v) { auto* prm = q->apvts.getParameter (id); prm->beginChangeGesture(); prm->setValueNotifyingHost (prm->convertTo0to1 (v)); prm->endChangeGesture(); };
+                auto load = [&] (SFTunePlayerProcessor* q, const juce::File& f) { juce::String m; q->addTuningStep(); return q->loadTuningFile (f, m); };
+                // divisions of the octave, from the pitches of the keys themselves; 0 if they are not equal steps with middle C on key 60
+                auto edo = [] (SFTunePlayerProcessor* q, double key60 = 261.6255653)
+                {
+                    const double step = std::log2 (q->getKeyFrequency (61) / q->getKeyFrequency (60));
+                    for (int k = 20; k < 110; ++k) if (std::abs (q->getKeyFrequency (k) / (key60 * std::exp2 ((k - 60) * step)) - 1) > 1e-5) return 0;
+                    return juce::roundToInt (1 / step);
+                };
+                sp->findProject = [&] { return (void*) &projectA; };
+                juce::MemoryBlock before; sp->getStateInformation (before);
+                auto a = player (projectA), b = player (projectA), other = player (projectB); pump (250);
+                auto& list = *sp->settings;
+                auto has = [&] (const char* name) { for (auto& t : list.getTunings()) if (juce::File (t).getFileName() == name) return true; return false; };
+                auto remembered = [&] (const char* name) { return list.tuningFolder().getChildFile (name); };
+
+                bool right = load (P (a), e17) && edo (P (a)) == 17;
+                right = right && load (P (a), e19) && edo (P (a)) == 19;
+                right = right && load (P (a), e31) && edo (P (a)) == 31;
+                ok (right, "17, 19 and 31 equal divisions from the user's files, middle C stays");
+                ok (edo (P (b)) == 12 && edo (P (other)) == 12, "tuning unlocked: each player for itself");
+                const int count = list.getTunings().size();
+                load (P (a), e19); load (P (a), e19);
+                ok (has ("17 equal divisions of 2_1.tun") && has ("19 equal divisions of 2_1.scl") && has ("31 equal divisions of 2_1 (2).scl") && list.getTunings().size() == count, "loaded files are in the list, once each");
+                {
+                    juce::ComboBox* box = nullptr;
+                    for (auto* c : ed->getChildren()) if (auto* k = dynamic_cast<juce::ComboBox*> (c)) if (k->getTooltip().startsWith ("Tuning.")) box = k;
+                    pump (200); int id = 0, removeId = 0;      // the second one is in the menu "Remove from this list"
+                    for (int i = 0; i < box->getNumItems(); ++i) if (box->getItemText (i).startsWith ("17 equal")) (id == 0 ? id : removeId) = box->getItemId (i);
+                    box->setSelectedId (id, juce::sendNotificationSync); pump (200);
+                    const bool chosen = id != 0 && edo (sp) == 17 && box->getText().startsWith ("17 equal");
+                    box->setSelectedId (1, juce::sendNotificationSync); pump (200);
+                    ok (chosen && edo (sp) == 12 && box->getText() == "12-TET", "choosing from the list, and 12-TET");
+                    sp->undo(); pump (200); const bool back = edo (sp) == 17; sp->undo(); pump (200);
+                    ok (back && edo (sp) == 12, "undo of both");
+                    box->setSelectedId (id, juce::sendNotificationSync); pump (200);
+                    box->setSelectedId (removeId, juce::sendNotificationSync); pump (200);
+                    const bool removed = ! has ("17 equal divisions of 2_1.tun") && list.getTunings().size() == count - 1 && edo (sp) == 17 && box->getTextWhenNothingSelected().contains ("17");
+                    load (sp, e17); pump (200); ok (removed && has ("17 equal divisions of 2_1.tun") && ! box->getWantsKeyboardFocus(), "Remove from this list keeps the current tuning; loading the file again puts it back");
+                    sp->resetTuning();
+                }
+                {
+                    // the original is gone, or another file has its name
+                    const auto dir = juce::File::createTempFile ("tunings"); dir.createDirectory();
+                    const auto f = dir.getChildFile ("mine.scl"); e31.copyFileTo (f);
+                    auto t = player (projectB); load (P (t), f);
+                    juce::MemoryBlock state; P (t)->getStateInformation (state);
+                    e19.copyFileTo (f); load (P (t), f);
+                    const bool both = has ("mine.scl") && has ("mine (2).scl") && edo (P (t)) == 19;
+                    const auto map = dir.getChildFile ("keys.kbm"); assets.getChildFile ("whitekeys.kbm").copyFileTo (map);
+                    load (P (t), assets.getChildFile ("just.scl")); load (P (t), map);
+                    const double mapped = P (t)->getKeyFrequency (64);
+                    juce::MemoryBlock state2; P (t)->getStateInformation (state2);
+                    dir.deleteRecursively();
+                    auto r = player (projectB); P (r)->setStateInformation (state.getData(), (int) state.getSize()); pump (250);
+                    ok (both && edo (P (r)) == 31, "a project finds its tuning although the file was deleted");
+                    P (r)->setStateInformation (state2.getData(), (int) state2.getSize()); pump (100);
+                    const bool found = std::abs (P (r)->getKeyFrequency (64) - mapped) < 1e-6 && P (r)->getKeyFrequency (61) <= 0;
+                    load (P (r), e19); load (P (r), remembered ("just + keys.scl"));
+                    ok (found && std::abs (P (r)->getKeyFrequency (64) - mapped) < 1e-6 && P (r)->getKeyFrequency (61) <= 0, "... also with a keyboard mapping, which stays with its scale in the list");
+                    list.forgetTuning (remembered ("mine.scl").getFullPathName());
+                    P (r)->setStateInformation (state.getData(), (int) state.getSize()); pump (100);
+                    ok (! has ("mine.scl") && edo (P (r)) == 31, "removed from the list: projects still open with it, and it stays off the list");
+                    list.saveNow(); GlobalSettings again;
+                    ok (again.getTunings() == list.getTunings() && again.getTunings().size() >= 5, "the list survives a restart");
+                }
+
+                load (P (a), e17); P (a)->setTuningLink (true); pump (50);
+                ok (edo (P (b)) == 17 && edo (sp) == 17 && P (b)->isTuningLinked() && sp->isTuningLinked() && edo (P (other)) == 12 && ! P (other)->isTuningLinked(), "tuning locked: every player of the project takes it over, another project does not");
+                load (P (b), e19); ok (edo (P (a)) == 19 && edo (sp) == 19 && edo (P (other)) == 12, "changing one changes all");
+                put (P (a), "baseFreq", 270); pump (300);
+                ok (edo (P (b), 270) == 19 && edo (sp, 270) == 19, "base frequency, too");
+                put (P (a), "baseFreq", 261.6255653f); pump (300);
+                P (b)->resetTuning(); const bool equal = edo (P (a)) == 12; load (P (b), e31); ok (equal && edo (P (a)) == 31, "12-TET and back");
+
+                put (P (b), "gain", -3); pump (800); load (P (a), e17); pump (800);
+                P (b)->undo(); pump (50); ok (edo (P (b)) == 17 && edo (P (a)) == 17, "undo in one player does not pull the tuning back");
+                P (a)->undo(); pump (50); const bool undone = edo (P (a)) == 31 && edo (P (b)) == 31;
+                P (a)->redo(); pump (50); ok (undone && edo (P (a)) == 17 && edo (P (b)) == 17, "undo / redo of a tuning change works for all");
+
+                P (other)->saveQuickPreset (100); while (sp->getNumLayers() > 1) sp->removeLayer (1);
+                for (int slot : { 100, 0, 8 }) { sp->recallQuickPreset (slot); settle(); }
+                ok (edo (sp) == 17 && edo (P (a)) == 17 && sp->isTuningLinked(), "presets leave a locked tuning alone");
+                load (P (other), e19); P (other)->saveQuickPreset (100); P (other)->resetTuning(); P (other)->recallQuickPreset (100); settle();
+                ok (edo (P (other)) == 19 && edo (sp) == 17, "unlocked: presets bring their tuning");
+                list.clearSlot (100);
+
+                juce::MemoryBlock state; P (a)->getStateInformation (state);
+                load (P (a), e31);
+                auto fresh = player (projectA), copy = player (projectA); P (copy)->setStateInformation (state.getData(), (int) state.getSize()); pump (300);
+                ok (P (fresh)->isTuningLinked() && edo (P (fresh)) == 31 && edo (P (copy)) == 31 && edo (P (a)) == 31, "new and pasted players join the locked ones");
+                int projectC = 0; auto reopened = player (projectC); P (reopened)->setStateInformation (state.getData(), (int) state.getSize()); pump (250);
+                ok (P (reopened)->isTuningLinked() && edo (P (reopened)) == 17 && edo (P (a)) == 31, "the project keeps the tuning and its lock");
+                P (b)->setTuningLink (false); load (P (a), e19);
+                ok (edo (P (b)) == 31 && edo (sp) == 19 && sp->isTuningLinked(), "unlocking one frees only that one");
+                P (b)->undo(); pump (50); ok (P (b)->isTuningLinked() && edo (P (b)) == 19 && edo (P (a)) == 19, "undo of unlocking joins the others again");
+                sp->setTuningLink (false); sp->setStateInformation (before.getData(), (int) before.getSize()); settle();
+            }
+
             // folders and stars for the user's own presets
             {
                 auto& st = *sp->settings;
@@ -948,7 +1054,7 @@ int main (int argc, char** argv)
         juce::PNGImageFormat().writeImageToStream (ed->createComponentSnapshot (ed->getLocalBounds(), true, 1.0f), s);
 
         juce::String msg;                   // with a .scl two more knobs appear
-        dynamic_cast<SFTunePlayerProcessor*> (ed->getAudioProcessor())->loadTuningFile (juce::File (__FILE__).getSiblingFile ("assets/19edo.scl"), msg);
+        dynamic_cast<SFTunePlayerProcessor*> (ed->getAudioProcessor())->loadTuningFile (juce::File (__FILE__).getSiblingFile ("assets/31 equal divisions of 2_1 (2).scl"), msg);
         juce::MessageManager::getInstance()->runDispatchLoopUntil (300);
         juce::File scala (juce::String (argv[2]) + ".scl.png"); scala.deleteFile();
         juce::FileOutputStream s2 (scala);

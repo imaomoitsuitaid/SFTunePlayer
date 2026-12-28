@@ -204,7 +204,7 @@ private:
     void changeListenerCallback (juce::ChangeBroadcaster* b) override
     {
         if (b == &updater->broadcaster) refreshUpdateUi();
-        else { refreshSlots(); rebuildFilter(); rebuildPresetFilter(); }
+        else { refreshTuningBox(); refreshSlots(); rebuildFilter(); rebuildPresetFilter(); }
     }
 
     void refreshFromProcessor();
@@ -265,11 +265,16 @@ private:
     bool clickHandled = false;              // this mouse press already picked a new sound (which previews itself)
 
     // sound / tuning
-    juce::TextButton loadTuningButton { "Load SCL / KBM / TUN..." }, resetTuningButton { "12-TET" };
+    juce::TextButton loadTuningButton { "Load..." }, resetTuningButton { "12-TET" };
+    juce::ComboBox tuningBox;                   // every tuning file loaded so far
+    juce::ToggleButton tuningLinkToggle { "Lock tuning (all players)" };
+    void refreshTuningBox();
+    void tuningChosen (int id);
+    void loadTunings (const juce::Array<juce::File>&);
     juce::OwnedArray<juce::TextButton> octaveButtons;     // -2 .. +2
     juce::Label octaveLabel;
     std::unique_ptr<juce::ParameterAttachment> octaveAttachment;
-    juce::Label soundLabel, tuningLabel, statusLabel, noteInfoLabel;
+    juce::Label soundLabel, statusLabel, noteInfoLabel;
 
     Knob attack, decay, sustain, release, gain, bend, baseNote, baseFreq, a4, transpose, detune;
     juce::ToggleButton a4LinkToggle { "Lock A4 (all players)" };

@@ -1,0 +1,303 @@
+; VAZ Plus/AnaMark softsynth tuning file
+; 17 equal divisions of 2/1
+;
+; https://sevish.com/scaleworkshop/?n=17%20equal%20divisions%20of%202%2F1&l=1Bh_2Bh_3Bh_4Bh_5Bh_6Bh_7Bh_8Bh_9Bh_aBh_bBh_cBh_dBh_eBh_fBh_gBh_hBh&c=~-~-~~-~-~-~&f=79.miqdhj1yp&m=1o&w=t&y=46&version=2.5.7
+;
+; VAZ Plus section
+[Tuning]
+note 0=1765
+note 1=1835
+note 2=1906
+note 3=1976
+note 4=2047
+note 5=2118
+note 6=2188
+note 7=2259
+note 8=2329
+note 9=2400
+note 10=2471
+note 11=2541
+note 12=2612
+note 13=2682
+note 14=2753
+note 15=2824
+note 16=2894
+note 17=2965
+note 18=3035
+note 19=3106
+note 20=3176
+note 21=3247
+note 22=3318
+note 23=3388
+note 24=3459
+note 25=3529
+note 26=3600
+note 27=3671
+note 28=3741
+note 29=3812
+note 30=3882
+note 31=3953
+note 32=4024
+note 33=4094
+note 34=4165
+note 35=4235
+note 36=4306
+note 37=4376
+note 38=4447
+note 39=4518
+note 40=4588
+note 41=4659
+note 42=4729
+note 43=4800
+note 44=4871
+note 45=4941
+note 46=5012
+note 47=5082
+note 48=5153
+note 49=5224
+note 50=5294
+note 51=5365
+note 52=5435
+note 53=5506
+note 54=5576
+note 55=5647
+note 56=5718
+note 57=5788
+note 58=5859
+note 59=5929
+note 60=6000
+note 61=6071
+note 62=6141
+note 63=6212
+note 64=6282
+note 65=6353
+note 66=6424
+note 67=6494
+note 68=6565
+note 69=6635
+note 70=6706
+note 71=6776
+note 72=6847
+note 73=6918
+note 74=6988
+note 75=7059
+note 76=7129
+note 77=7200
+note 78=7271
+note 79=7341
+note 80=7412
+note 81=7482
+note 82=7553
+note 83=7624
+note 84=7694
+note 85=7765
+note 86=7835
+note 87=7906
+note 88=7976
+note 89=8047
+note 90=8118
+note 91=8188
+note 92=8259
+note 93=8329
+note 94=8400
+note 95=8471
+note 96=8541
+note 97=8612
+note 98=8682
+note 99=8753
+note 100=8824
+note 101=8894
+note 102=8965
+note 103=9035
+note 104=9106
+note 105=9176
+note 106=9247
+note 107=9318
+note 108=9388
+note 109=9459
+note 110=9529
+note 111=9600
+note 112=9671
+note 113=9741
+note 114=9812
+note 115=9882
+note 116=9953
+note 117=10024
+note 118=10094
+note 119=10165
+note 120=10235
+note 121=10306
+note 122=10376
+note 123=10447
+note 124=10518
+note 125=10588
+note 126=10659
+note 127=10729
+
+; AnaMark section
+[Scale Begin]
+Format= "AnaMark-TUN"
+FormatVersion= 200
+FormatSpecs= "http://www.mark-henning.de/eternity/tuningspecs.html"
+
+[Info]
+Name= "17 equal divisions of 2_1.tun"
+ID= "17equaldivisionsof2_1.tun"
+Filename= "17 equal divisions of 2_1.tun"
+Description= "17 equal divisions of 2/1"
+Date= "2026-03-03"
+Editor= "Scale Workshop 2.5.7"
+
+[Exact Tuning]
+note 0= 1764.705882
+note 1= 1835.294118
+note 2= 1905.882353
+note 3= 1976.470588
+note 4= 2047.058824
+note 5= 2117.647059
+note 6= 2188.235294
+note 7= 2258.823529
+note 8= 2329.411765
+note 9= 2400.000000
+note 10= 2470.588235
+note 11= 2541.176471
+note 12= 2611.764706
+note 13= 2682.352941
+note 14= 2752.941176
+note 15= 2823.529412
+note 16= 2894.117647
+note 17= 2964.705882
+note 18= 3035.294118
+note 19= 3105.882353
+note 20= 3176.470588
+note 21= 3247.058824
+note 22= 3317.647059
+note 23= 3388.235294
+note 24= 3458.823529
+note 25= 3529.411765
+note 26= 3600.000000
+note 27= 3670.588235
+note 28= 3741.176471
+note 29= 3811.764706
+note 30= 3882.352941
+note 31= 3952.941176
+note 32= 4023.529412
+note 33= 4094.117647
+note 34= 4164.705882
+note 35= 4235.294118
+note 36= 4305.882353
+note 37= 4376.470588
+note 38= 4447.058824
+note 39= 4517.647059
+note 40= 4588.235294
+note 41= 4658.823529
+note 42= 4729.411765
+note 43= 4800.000000
+note 44= 4870.588235
+note 45= 4941.176471
+note 46= 5011.764706
+note 47= 5082.352941
+note 48= 5152.941176
+note 49= 5223.529412
+note 50= 5294.117647
+note 51= 5364.705882
+note 52= 5435.294118
+note 53= 5505.882353
+note 54= 5576.470588
+note 55= 5647.058824
+note 56= 5717.647059
+note 57= 5788.235294
+note 58= 5858.823529
+note 59= 5929.411765
+note 60= 6000.000000
+note 61= 6070.588235
+note 62= 6141.176471
+note 63= 6211.764706
+note 64= 6282.352941
+note 65= 6352.941176
+note 66= 6423.529412
+note 67= 6494.117647
+note 68= 6564.705882
+note 69= 6635.294118
+note 70= 6705.882353
+note 71= 6776.470588
+note 72= 6847.058824
+note 73= 6917.647059
+note 74= 6988.235294
+note 75= 7058.823529
+note 76= 7129.411765
+note 77= 7200.000000
+note 78= 7270.588235
+note 79= 7341.176471
+note 80= 7411.764706
+note 81= 7482.352941
+note 82= 7552.941176
+note 83= 7623.529412
+note 84= 7694.117647
+note 85= 7764.705882
+note 86= 7835.294118
+note 87= 7905.882353
+note 88= 7976.470588
+note 89= 8047.058824
+note 90= 8117.647059
+note 91= 8188.235294
+note 92= 8258.823529
+note 93= 8329.411765
+note 94= 8400.000000
+note 95= 8470.588235
+note 96= 8541.176471
+note 97= 8611.764706
+note 98= 8682.352941
+note 99= 8752.941176
+note 100= 8823.529412
+note 101= 8894.117647
+note 102= 8964.705882
+note 103= 9035.294118
+note 104= 9105.882353
+note 105= 9176.470588
+note 106= 9247.058824
+note 107= 9317.647059
+note 108= 9388.235294
+note 109= 9458.823529
+note 110= 9529.411765
+note 111= 9600.000000
+note 112= 9670.588235
+note 113= 9741.176471
+note 114= 9811.764706
+note 115= 9882.352941
+note 116= 9952.941176
+note 117= 10023.529412
+note 118= 10094.117647
+note 119= 10164.705882
+note 120= 10235.294118
+note 121= 10305.882353
+note 122= 10376.470588
+note 123= 10447.058824
+note 124= 10517.647059
+note 125= 10588.235294
+note 126= 10658.823529
+note 127= 10729.411765
+
+[Functional Tuning]
+note 1="#=0 % 70.588235"
+note 2="#=0 % 141.176471"
+note 3="#=0 % 211.764706"
+note 4="#=0 % 282.352941"
+note 5="#=0 % 352.941176"
+note 6="#=0 % 423.529412"
+note 7="#=0 % 494.117647"
+note 8="#=0 % 564.705882"
+note 9="#=0 % 635.294118"
+note 10="#=0 % 705.882353"
+note 11="#=0 % 776.470588"
+note 12="#=0 % 847.058824"
+note 13="#=0 % 917.647059"
+note 14="#=0 % 988.235294"
+note 15="#=0 % 1058.823529"
+note 16="#=0 % 1129.411765"
+note 17="#>-17 % 1200.000000 ~999"
+
+; Set reference key to absolute frequency (not scale note but midi key)
+note 60="! 261.625565"
+
+[Scale End]

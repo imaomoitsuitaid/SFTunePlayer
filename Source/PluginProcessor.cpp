@@ -105,6 +105,8 @@ SFTunePlayerProcessor::SFTunePlayerProcessor()
 {
     for (auto& l : layers) l = std::make_unique<Layer>();
     a4Index = apvts.getParameter (ID::a4)->getParameterIndex();
+    baseNoteIndex = apvts.getParameter (ID::baseNote)->getParameterIndex();
+    baseFreqIndex = apvts.getParameter (ID::baseFreq)->getParameterIndex();
     instances->all.push_back (this);
     for (auto* prm : getParameters()) prm->addListener (this);
     HotReloadCore::beforeSwitch = [] { juce::SharedResourcePointer<GlobalSettings>()->saveNow(); };
@@ -535,6 +537,7 @@ juce::ValueTree SFTunePlayerProcessor::createState (bool withLayers)
     state.setProperty ("tuningFile", tuningKind == TuningKind::equal ? juce::String() : tuningFile.getFullPathName(), nullptr);
     state.setProperty ("kbmFile", tuningKind == TuningKind::scala ? kbmFile.getFullPathName() : juce::String(), nullptr);
     if (! withLayers) return state;
+    state.setProperty ("tuningLock", tuningLinked, nullptr);
 
     juce::ValueTree all (ID::layersTree);
     all.setProperty ("active", activeLayer, nullptr);
@@ -595,6 +598,7 @@ void SFTunePlayerProcessor::parameterGestureChanged (int index, bool starting)
     {
         addUndoStep();
         if (index == a4Index && ! undoStack.empty()) undoStack.back().movesA4 = true;
+        if ((index == baseNoteIndex || index == baseFreqIndex) && ! undoStack.empty()) undoStack.back().movesTuning = true;
     }
     lastGestureParam = index;
     lastGestureTime = now;
@@ -607,10 +611,14 @@ void SFTunePlayerProcessor::stepHistory (std::vector<Step>& from, std::vector<St
     const auto nowTree = juce::ValueTree::fromXml (now);
     for (auto& step : from)                 // A4 may have been moved from another instance since
     {
-        if (step.movesA4) continue;
         auto t = juce::ValueTree::fromXml (step.state);
-        for (auto& id : { ID::a4, ID::a4Link })
-            t.getChildWithProperty ("id", id).setProperty ("value", nowTree.getChildWithProperty ("id", id).getProperty ("value"), nullptr);
+        auto keepParam = [&] (const juce::String& id) { t.getChildWithProperty ("id", id).setProperty ("value", nowTree.getChildWithProperty ("id", id).getProperty ("value"), nullptr); };
+        if (! step.movesA4) for (auto& id : { ID::a4, ID::a4Link }) keepParam (id);
+        if (tuningLinked && ! step.movesTuning)
+        {
+            for (auto& id : { ID::baseNote, ID::baseFreq }) keepParam (id);
+            for (auto* id : { "tuningFile", "kbmFile", "tuningLock" }) t.setProperty (id, nowTree.getProperty (id), nullptr);
+        }
         step.state = t.toXmlString();
     }
     if (! isAnyLayerLoading())
@@ -619,7 +627,7 @@ void SFTunePlayerProcessor::stepHistory (std::vector<Step>& from, std::vector<St
 
     const auto target = from.back();
     from.pop_back();
-    Step back { now, {}, target.movesA4 };
+    Step back { now, {}, target.movesA4, target.movesTuning };
     for (auto& c : target.settings) back.settings.push_back ({ c.key, c.value, c.expected });
     to.push_back (std::move (back));
 
@@ -632,8 +640,10 @@ void SFTunePlayerProcessor::stepHistory (std::vector<Step>& from, std::vector<St
     };
     const auto before = juce::ValueTree::fromXml (now), after = juce::ValueTree::fromXml (target.state);
     settings->apply (target.settings);
+    const bool wasLinked = tuningLinked;
     if (now != target.state || isAnyLayerLoading()) applyState (after, false, sounds (before) != sounds (after), true);
     if (target.movesA4 && isA4Linked()) shareA4();
+    if (target.movesTuning && tuningLinked && (wasLinked || ! joinTuning())) shareTuning();       // locked again: back to the others
     if (! statusError) status = name;
     ++uiChangeCounter;
 }
@@ -644,6 +654,7 @@ void SFTunePlayerProcessor::saveQuickPreset (int slot)
     const bool layered = GlobalSettings::isLayerSlot (slot);
     const auto name = layered ? describeAllLayers() : describeCurrentSound();
     auto state = createState (layered);
+    state.removeProperty ("tuningLock", nullptr);
     for (auto& id : ID::notInPresets) state.removeChild (state.getChildWithProperty ("id", id), nullptr);
     if (auto xml = state.createXml())
         settings->setSlot (slot, name, xml->toString (juce::XmlElement::TextFormat().singleLine()));
@@ -676,6 +687,12 @@ void SFTunePlayerProcessor::recallQuickPreset (int slot)
     keep.addArray (ID::notInPresets);
     if (apvts.getRawParameterValue (ID::envLock)->load() > 0.5f) keep.addArray (ID::envelope);
     if (apvts.getRawParameterValue (ID::voicesLock)->load() > 0.5f) keep.add (ID::voices);
+    if (tuningLinked)
+    {
+        keep.addArray ({ ID::baseNote, ID::baseFreq });
+        const auto now = createState (false);
+        for (auto* id : { "tuningFile", "kbmFile" }) state.setProperty (id, now.getProperty (id), nullptr);
+    }
     const bool hasArpeggiator = state.getChildWithProperty ("id", ID::arpOn).isValid();        // not in presets from before v1.9.0
     if (! hasArpeggiator || apvts.getRawParameterValue (ID::arpLock)->load() > 0.5f) keep.addArray (ID::arpeggiator);
     for (auto& id : keep)
@@ -800,14 +817,26 @@ void SFTunePlayerProcessor::applyState (const juce::ValueTree& stateIn, bool syn
         anySound = restoreLayerSound (*layers[(size_t) i], saved.getChild (i), syncLoad, false) || anySound;
 
     juce::String msg;
-    const juce::File tf (state.getProperty ("tuningFile").toString());
-    if (tf.existsAsFile())
+    tuningLinked = state.getProperty ("tuningLock", tuningLinked);
     {
-        loadTuningFile (tf, msg);
-        const juce::File kf (state.getProperty ("kbmFile").toString());
-        if (kf.existsAsFile()) loadTuningFile (kf, msg);
+        const juce::ScopedValueSetter<bool> quiet (quietTuning, true);
+        const auto tuningPath = state.getProperty ("tuningFile").toString(), kbmPath = state.getProperty ("kbmFile").toString();
+        const auto tf = tuningPath.isNotEmpty() ? settings->findTuning (juce::File (tuningPath)) : juce::File();
+        if (tf.existsAsFile())
+        {
+            loadTuningFile (tf, msg);
+            const auto kf = kbmPath.isNotEmpty() ? juce::File (kbmPath) : juce::File();
+            if (kf.existsAsFile()) loadTuningFile (kf, msg);
+            else if (kf != juce::File())
+            {
+                const auto pair = settings->findMappedTuning (juce::File (tuningPath), kf);
+                if (pair.existsAsFile()) loadTuningFile (pair, msg);
+            }
+        }
+        else resetTuning();
+        lastBaseNote = (int) apvts.getRawParameterValue (ID::baseNote)->load();
+        lastBaseFreq = apvts.getRawParameterValue (ID::baseFreq)->load();
     }
-    else resetTuning();
     ++uiChangeCounter;
 
     // once, with every layer and the tuning in place
@@ -946,6 +975,7 @@ bool SFTunePlayerProcessor::loadTuningFile (const juce::File& f, juce::String& m
         if (siblingKbm.existsAsFile() && scalaKbm.parse (siblingKbm.loadFileAsString(), err)) scalaHasKbm = true;
         tuning.name = f.getFileName() + (scalaHasKbm ? " + " + siblingKbm.getFileName() : juce::String());
         rebuildScalaTuning();
+        settings->rememberTuning (f, ! quietTuning);
         message = "Scale: " + tuning.name + "  (" + juce::String ((int) scala.cents.size()) + " notes/period, period "
                 + juce::String (scala.cents.back(), 2) + " cents)  " + scala.description;
     }
@@ -957,6 +987,7 @@ bool SFTunePlayerProcessor::loadTuningFile (const juce::File& f, juce::String& m
         scalaKbm = k; scalaHasKbm = true; kbmFile = f;
         tuning.name = tuningFile.getFileName() + " + " + f.getFileName();
         rebuildScalaTuning();
+        settings->rememberTuning (tuningFile, ! quietTuning, f);
         message = "Keyboard mapping: " + f.getFileName();
     }
     else if (ext == ".tun")
@@ -967,11 +998,13 @@ bool SFTunePlayerProcessor::loadTuningFile (const juce::File& f, juce::String& m
         tuningKind = TuningKind::tun;
         tuningFile = f;
         pushTuning (t);
+        settings->rememberTuning (f, ! quietTuning);
         message = "Tuning: " + t.name + (t.description.isNotEmpty() ? "  " + t.description : juce::String());
     }
     else { message = "Unsupported tuning file (.scl / .kbm / .tun)"; return false; }
 
     ++uiChangeCounter;
+    tuningChanged();
     return true;
 }
 
@@ -982,6 +1015,58 @@ void SFTunePlayerProcessor::resetTuning()
     kbmFile = juce::File();
     scalaHasKbm = false;
     pushTuning (TuningTable::equalTemperament());
+    ++uiChangeCounter;
+    tuningChanged();
+}
+
+// ---- the tuning shared by locked instances ----
+std::vector<SFTunePlayerProcessor*> SFTunePlayerProcessor::tuningLinkedInstances()
+{
+    std::vector<SFTunePlayerProcessor*> found;
+    auto* project = findProject();
+    for (auto* other : instances->all) if (other != this && other->tuningLinked && other->findProject() == project) found.push_back (other);
+    return found;
+}
+
+void SFTunePlayerProcessor::tuningChanged() { if (tuningLinked && ! quietTuning) shareTuning(); }
+
+void SFTunePlayerProcessor::shareTuning() { for (auto* other : tuningLinkedInstances()) other->copyTuningFrom (*this); }
+
+void SFTunePlayerProcessor::copyTuningFrom (const SFTunePlayerProcessor& o)
+{
+    const juce::ScopedValueSetter<bool> quiet (quietTuning, true);
+    tuningKind = o.tuningKind; tuningFile = o.tuningFile; kbmFile = o.kbmFile;
+    scala = o.scala; scalaKbm = o.scalaKbm; scalaHasKbm = o.scalaHasKbm;
+    for (auto& id : { ID::baseNote, ID::baseFreq }) setParameter (id, o.apvts.getRawParameterValue (id)->load());
+    lastBaseNote = (int) apvts.getRawParameterValue (ID::baseNote)->load();
+    lastBaseFreq = apvts.getRawParameterValue (ID::baseFreq)->load();
+    pushTuning (o.tuning);
+    ++uiChangeCounter;
+}
+
+bool SFTunePlayerProcessor::joinTuning()
+{
+    const auto others = tuningLinkedInstances();
+    if (! others.empty()) copyTuningFrom (*others.front());
+    return ! others.empty();
+}
+
+void SFTunePlayerProcessor::addTuningStep()
+{
+    addUndoStep();
+    if (! undoStack.empty()) undoStack.back().movesTuning = true;
+}
+
+void SFTunePlayerProcessor::setTuningLink (bool on)
+{
+    addTuningStep();
+    tuningLinked = on;
+    if (on)
+    {
+        auto* project = findProject();
+        for (auto* other : instances->all) if (other != this && other->findProject() == project) { other->tuningLinked = true; ++other->uiChangeCounter; }
+        shareTuning();
+    }
     ++uiChangeCounter;
 }
 
@@ -1063,7 +1148,9 @@ void SFTunePlayerProcessor::timerCallback()
     {
         settled = true;
         if (! linkedInstances().empty()) { setParameter (ID::a4Link, 1.0f); joinLinkedInstances(); }
+        if (joinTuning()) { tuningLinked = true; ++uiChangeCounter; }
     }
+    if (tuningMoved) { tuningMoved = false; tuningChanged(); }
     if (a4Moved.exchange (false) && isA4Linked()) shareA4();
 
     // Base note / frequency only matter for .scl without .kbm; recompute on the message thread.
@@ -1072,7 +1159,7 @@ void SFTunePlayerProcessor::timerCallback()
     if (bn != lastBaseNote || std::abs (bf - lastBaseFreq) > 1.0e-9)
     {
         lastBaseNote = bn; lastBaseFreq = bf;
-        if (tuningKind == TuningKind::scala && ! scalaHasKbm) { rebuildScalaTuning(); ++uiChangeCounter; }
+        if (tuningKind == TuningKind::scala && ! scalaHasKbm) { rebuildScalaTuning(); ++uiChangeCounter; tuningChanged(); }
     }
 }
 
@@ -1095,7 +1182,10 @@ void SFTunePlayerProcessor::setStateInformation (const void* data, int sizeInByt
     const auto remembered = settings->getLibraryFolder();
     const auto folder = remembered.isDirectory() ? remembered : saved;
     if (folder.isDirectory() && folder != browseFolder) setBrowseFolder (folder);
+    if (! state.hasProperty ("tuningLock")) state.setProperty ("tuningLock", false, nullptr);      // from before v1.15.0
     applyState (state, true, false);
+    if (settled) tuningMoved = true;        // the host's own undo; the timer passes it on if locked
+    else if (tuningLinked) joinTuning();
     if (! settled) joinLinkedInstances();   // opened with a project, copied or pasted
     else if (isA4Linked()) a4Moved = true;  // the host's own undo
     settled = true;

@@ -364,8 +364,19 @@ SFTunePlayerEditor::SFTunePlayerEditor (SFTunePlayerProcessor& p)
 
     // ---- sound / tuning ----
     for (auto* b : { &loadTuningButton, &resetTuningButton }) addAndMakeVisible (*b);
+    loadTuningButton.setTooltip ("Load .scl, .tun or .kbm files; several at once if you like. They stay in the list on the left.");
+    addAndMakeVisible (tuningBox);
+    tuningBox.setTooltip ("Tuning. Every file loaded once stays in this list, in all projects.");
+    tuningBox.setWantsKeyboardFocus (false);        // the arrow keys would step through "Load file..." and "Remove from this list"
+    tuningBox.onChange = [this] { tuningChosen (tuningBox.getSelectedId()); };
+    addAndMakeVisible (tuningLinkToggle);
+    tuningLinkToggle.setColour (juce::ToggleButton::textColourId, Colours::text);
+    tuningLinkToggle.setColour (juce::ToggleButton::tickColourId, Colours::accent2);
+    tuningLinkToggle.setTooltip ("Gives all SF Tune Players in this project the same tuning: changing one changes all, and presets leave it alone. Switching it off frees only this player.");
+    tuningLinkToggle.setClickingTogglesState (false);
+    tuningLinkToggle.onClick = [this] { proc.setTuningLink (! proc.isTuningLinked()); refreshFromProcessor(); };
     loadTuningButton.onClick  = [this] { chooseFile (false); };
-    resetTuningButton.onClick = [this] { proc.addUndoStep(); proc.resetTuning(); showMessage ("Tuning reset to 12-TET", false); };
+    resetTuningButton.onClick = [this] { proc.addTuningStep(); proc.resetTuning(); showMessage ("Tuning reset to 12-TET", false); };
 
     // ---- octave: one tap per setting ----
     addAndMakeVisible (octaveLabel);
@@ -387,7 +398,7 @@ SFTunePlayerEditor::SFTunePlayerEditor (SFTunePlayerProcessor& p)
     });
     octaveAttachment->sendInitialUpdate();
 
-    for (auto* l : { &soundLabel, &tuningLabel, &statusLabel, &noteInfoLabel })
+    for (auto* l : { &soundLabel, &statusLabel, &noteInfoLabel })
     {
         addAndMakeVisible (*l);
         l->setColour (juce::Label::textColourId, Colours::text);
@@ -815,22 +826,70 @@ void SFTunePlayerEditor::presetSelectionChanged (int row)
 // ============================================================================
 void SFTunePlayerEditor::chooseFile (bool soundfont)
 {
-    auto start = proc.getBrowseFolder().isDirectory() ? proc.getBrowseFolder()
-                                                      : juce::File::getSpecialLocation (juce::File::userHomeDirectory);
+    const auto lastTuning = proc.settings->getTuningBrowseFolder();
+    auto start = ! soundfont && lastTuning.isDirectory()  ? lastTuning
+               : proc.getBrowseFolder().isDirectory()        ? proc.getBrowseFolder()
+                                                             : juce::File::getSpecialLocation (juce::File::userHomeDirectory);
     chooser = std::make_unique<juce::FileChooser> (soundfont ? "Open SoundFont" : "Load Tuning", start,
                                                    soundfont ? "*.sf2;*.sfz" : "*.scl;*.kbm;*.tun");
-    chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+    chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles
+                              | (soundfont ? 0 : (int) juce::FileBrowserComponent::canSelectMultipleItems),
                           [this, soundfont] (const juce::FileChooser& fc)
     {
-        const auto f = fc.getResult();
+        const auto f = fc.getResults()[0];
         if (f == juce::File()) return;
-        proc.addUndoStep();
-        if (soundfont) { proc.loadSoundFileAsync (f); return; }
-        juce::String msg;
-        const bool ok = proc.loadTuningFile (f, msg);
-        showMessage (msg, ! ok);
-        refreshFromProcessor();
+        if (soundfont) { proc.addUndoStep(); proc.loadSoundFileAsync (f); return; }
+        proc.settings->setTuningBrowseFolder (f.getParentDirectory());
+        loadTunings (fc.getResults());
     });
+}
+
+// All of them go into the list, the last one is used (a .kbm together with its .scl).
+void SFTunePlayerEditor::loadTunings (const juce::Array<juce::File>& files)
+{
+    proc.addTuningStep();
+    juce::String msg, failed;
+    for (const bool mappings : { false, true })
+        for (auto& f : files)
+            if (f.hasFileExtension ("kbm") == mappings && ! proc.loadTuningFile (f, msg)) failed = f.getFileName() + ": " + msg;
+    showMessage (failed.isNotEmpty() ? failed : msg, failed.isNotEmpty());
+    refreshFromProcessor();
+}
+
+namespace TuningMenu { enum { equal = 1, load = 2, first = 100, forget = 100000 }; }
+
+void SFTunePlayerEditor::refreshTuningBox()
+{
+    const auto& files = proc.settings->getTunings();
+    const auto current = proc.getTuningFile();
+    tuningBox.clear (juce::dontSendNotification);
+    tuningBox.addItem ("12-TET", TuningMenu::equal);
+    if (! files.isEmpty()) tuningBox.addSeparator();
+    int selected = current == juce::File() ? (int) TuningMenu::equal : 0;
+    juce::PopupMenu forget;
+    for (int i = 0; i < files.size(); ++i)
+    {
+        const juce::File f (files[i]);
+        tuningBox.addItem (f.getFileName(), TuningMenu::first + i);
+        forget.addItem (TuningMenu::forget + i, f.getFileName());
+        if (f == current) selected = TuningMenu::first + i;
+        else if (selected == 0 && f.getFileName() == current.getFileName()) selected = TuningMenu::first + i;
+    }
+    tuningBox.addSeparator();
+    tuningBox.addItem ("Load file...", TuningMenu::load);
+    if (! files.isEmpty()) tuningBox.getRootMenu()->addSubMenu ("Remove from this list", forget);
+    tuningBox.setTextWhenNothingSelected (proc.getTuningName());
+    tuningBox.setSelectedId (selected, juce::dontSendNotification);
+}
+
+void SFTunePlayerEditor::tuningChosen (int id)
+{
+    const auto files = proc.settings->getTunings();
+    if (id == TuningMenu::equal) resetTuningButton.onClick();
+    else if (id == TuningMenu::load) chooseFile (false);
+    else if (id >= TuningMenu::forget) proc.settings->forgetTuning (files[id - TuningMenu::forget]);
+    else if (id >= TuningMenu::first) { loadTunings ({ juce::File (files[id - TuningMenu::first]) }); return; }
+    refreshTuningBox();
 }
 
 bool SFTunePlayerEditor::isInterestedInFileDrag (const juce::StringArray& files)
@@ -854,10 +913,9 @@ void SFTunePlayerEditor::filesDropped (const juce::StringArray& files, int, int)
         if (f.hasFileExtension ("sf2;sfz"))      { proc.addUndoStep(); proc.loadSoundFileAsync (f); return; }
         if (f.hasFileExtension ("scl;kbm;tun"))
         {
-            proc.addUndoStep();
-            juce::String msg;
-            const bool ok = proc.loadTuningFile (f, msg);
-            showMessage (msg, ! ok);
+            juce::Array<juce::File> tunings;
+            for (auto& p : files) if (juce::File (p).hasFileExtension ("scl;kbm;tun")) tunings.add (juce::File (p));
+            loadTunings (tunings);
             return;
         }
     }
@@ -1519,7 +1577,8 @@ void SFTunePlayerEditor::refreshFromProcessor()
         title << "  -  " << presetNames[proc.getPresetIndex()].fromFirstOccurrenceOf ("  ", false, false);
     if (proc.getNumLayers() > 1) title = "Layer " + juce::String (proc.getActiveLayer() + 1) + ":  " + title;
     soundLabel.setText (title, juce::dontSendNotification);
-    tuningLabel.setText ("Tuning: " + proc.getTuningName(), juce::dontSendNotification);
+    if (! tuningBox.isPopupActive()) refreshTuningBox();
+    tuningLinkToggle.setToggleState (proc.isTuningLinked(), juce::dontSendNotification);
     showMessage (proc.getStatus(), proc.statusIsError());
 
     const bool scl = proc.tuningUsesBaseNote();
@@ -1727,16 +1786,18 @@ void SFTunePlayerEditor::resized()
     auto right = area;
     auto soundRow = right.removeFromTop (26);
     octaveLockToggle.setBounds (soundRow.removeFromRight (110));
+    tuningLinkToggle.setBounds (soundRow.removeFromRight (184));
     soundLabel.setBounds (soundRow);
     right.removeFromTop (4);
     auto tunRow = right.removeFromTop (28);
-    loadTuningButton.setBounds (tunRow.removeFromLeft (180));
-    tunRow.removeFromLeft (6);
-    resetTuningButton.setBounds (tunRow.removeFromLeft (64));
     for (int i = octaveButtons.size(); --i >= 0;) octaveButtons[i]->setBounds (tunRow.removeFromRight (36));
     octaveLabel.setBounds (tunRow.removeFromRight (58));
-    tunRow.removeFromLeft (10);
-    tuningLabel.setBounds (tunRow);
+    tunRow.removeFromRight (4);
+    resetTuningButton.setBounds (tunRow.removeFromRight (64));
+    tunRow.removeFromRight (6);
+    loadTuningButton.setBounds (tunRow.removeFromRight (64));
+    tunRow.removeFromRight (6);
+    tuningBox.setBounds (tunRow);
     right.removeFromTop (8);
 
     {

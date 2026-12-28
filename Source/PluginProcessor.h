@@ -131,6 +131,12 @@ public:
     int getPresetIndex() const { return cur().presetIndex.load(); }
     juce::String getSoundFileName() const { return cur().soundFile.getFileName(); }
     juce::String getTuningName() const;
+    juce::File getTuningFile() const { return tuningKind == TuningKind::equal ? juce::File() : tuningFile; }
+    // Instances of one project with the tuning lock on always have the same tuning, base key and base frequency.
+    // While it is on, presets leave the tuning alone.
+    void setTuningLink (bool on);               // on: gives this one's tuning to every instance of the project; off: only this one
+    bool isTuningLinked() const { return tuningLinked; }
+    void addTuningStep();                       // instead of addUndoStep() before changing the tuning
     bool tuningUsesBaseNote() const { return tuningKind == TuningKind::scala; }
     double getKeyFrequency (int key) const;     // from the tuning, without the octave setting
     int getOctave() const;
@@ -172,6 +178,13 @@ private:
     std::atomic<bool> a4Moved { false }, applyingState { false };
     bool settled = false;                                       // had its first state, or is a fresh instance that has looked for others
     int a4Index = -1;
+    bool tuningLinked = false, tuningMoved = false, quietTuning = false;    // quiet: a state is being applied or received
+    int baseNoteIndex = -1, baseFreqIndex = -1;
+    std::vector<SFTunePlayerProcessor*> tuningLinkedInstances();
+    void tuningChanged();
+    void shareTuning();
+    void copyTuningFrom (const SFTunePlayerProcessor&);
+    bool joinTuning();
 
     juce::CriticalSection engineLock;   // audio thread only ever try-locks
 
@@ -233,6 +246,7 @@ private:
         juce::String state;                             // to go back to
         std::vector<GlobalSettings::Change> settings;   // to put back
         bool movesA4 = false;                           // A4 is shared with other instances: only its own steps bring it back
+        bool movesTuning = false;                       // the same for a locked tuning
     };
     void pushUndoStep (Step);
     void stepHistory (std::vector<Step>& from, std::vector<Step>& to, const char* name);
