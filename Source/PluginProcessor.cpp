@@ -656,6 +656,11 @@ void SFTunePlayerProcessor::saveQuickPreset (int slot)
     auto state = createState (layered);
     state.removeProperty ("tuningLock", nullptr);
     for (auto& id : ID::notInPresets) state.removeChild (state.getChildWithProperty ("id", id), nullptr);
+    if (layered)                            // layer presets never contain the tuning
+    {
+        for (auto* id : { "tuningFile", "kbmFile" }) state.removeProperty (id, nullptr);
+        for (auto& id : { ID::baseNote, ID::baseFreq }) state.removeChild (state.getChildWithProperty ("id", id), nullptr);
+    }
     if (auto xml = state.createXml())
         settings->setSlot (slot, name, xml->toString (juce::XmlElement::TextFormat().singleLine()));
     status = juce::String (layered ? "Saved layer preset: " : "Saved single preset: ") + name;
@@ -687,12 +692,9 @@ void SFTunePlayerProcessor::recallQuickPreset (int slot)
     keep.addArray (ID::notInPresets);
     if (apvts.getRawParameterValue (ID::envLock)->load() > 0.5f) keep.addArray (ID::envelope);
     if (apvts.getRawParameterValue (ID::voicesLock)->load() > 0.5f) keep.add (ID::voices);
-    if (tuningLinked)
-    {
-        keep.addArray ({ ID::baseNote, ID::baseFreq });
-        const auto now = createState (false);
-        for (auto* id : { "tuningFile", "kbmFile" }) state.setProperty (id, now.getProperty (id), nullptr);
-    }
+    // layer presets saved before v1.15.1 still contain a tuning, which is ignored
+    const bool keepTuning = tuningLinked || GlobalSettings::isLayerSlot (slot);
+    if (keepTuning) keep.addArray ({ ID::baseNote, ID::baseFreq });
     const bool hasArpeggiator = state.getChildWithProperty ("id", ID::arpOn).isValid();        // not in presets from before v1.9.0
     if (! hasArpeggiator || apvts.getRawParameterValue (ID::arpLock)->load() > 0.5f) keep.addArray (ID::arpeggiator);
     for (auto& id : keep)
@@ -717,7 +719,7 @@ void SFTunePlayerProcessor::recallQuickPreset (int slot)
         state.removeChild (state.getChildWithProperty ("id", ID::octave), nullptr);
         state.appendChild (juce::ValueTree ("PARAM", { { "id", ID::octave }, { "value", octaveOf (active) } }), nullptr);
     }
-    applyState (state, false, true);
+    applyState (state, false, true, false, keepTuning);
 }
 
 // Loads the "soundFile" / "preset" saved in 'source' into a layer.
@@ -757,7 +759,7 @@ bool SFTunePlayerProcessor::restoreLayerSound (Layer& l, const juce::ValueTree& 
 }
 
 // Applies a complete saved state: parameters, layers, tuning. Used by DAW state recall and quick presets.
-void SFTunePlayerProcessor::applyState (const juce::ValueTree& stateIn, bool syncLoad, bool preview, bool clearEmptyLayers)
+void SFTunePlayerProcessor::applyState (const juce::ValueTree& stateIn, bool syncLoad, bool preview, bool clearEmptyLayers, bool keepTuning)
 {
     auto state = stateIn.createCopy();
     auto saved = state.getChildWithName (ID::layersTree);
@@ -817,8 +819,9 @@ void SFTunePlayerProcessor::applyState (const juce::ValueTree& stateIn, bool syn
         anySound = restoreLayerSound (*layers[(size_t) i], saved.getChild (i), syncLoad, false) || anySound;
 
     juce::String msg;
-    tuningLinked = state.getProperty ("tuningLock", tuningLinked);
+    if (! keepTuning)
     {
+        tuningLinked = state.getProperty ("tuningLock", tuningLinked);
         const juce::ScopedValueSetter<bool> quiet (quietTuning, true);
         const auto tuningPath = state.getProperty ("tuningFile").toString(), kbmPath = state.getProperty ("kbmFile").toString();
         const auto tf = tuningPath.isNotEmpty() ? settings->findTuning (juce::File (tuningPath)) : juce::File();

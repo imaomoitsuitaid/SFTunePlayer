@@ -722,6 +722,7 @@ int main (int argc, char** argv)
                 {
                     juce::ComboBox* box = nullptr;
                     for (auto* c : ed->getChildren()) if (auto* k = dynamic_cast<juce::ComboBox*> (c)) if (k->getTooltip().startsWith ("Tuning.")) box = k;
+                    const double start = sp->getKeyFrequency (61);      // from the project opened above
                     pump (200); int id = 0, removeId = 0;      // the second one is in the menu "Remove from this list"
                     for (int i = 0; i < box->getNumItems(); ++i) if (box->getItemText (i).startsWith ("17 equal")) (id == 0 ? id : removeId) = box->getItemId (i);
                     box->setSelectedId (id, juce::sendNotificationSync); pump (200);
@@ -729,7 +730,7 @@ int main (int argc, char** argv)
                     box->setSelectedId (1, juce::sendNotificationSync); pump (200);
                     ok (chosen && edo (sp) == 12 && box->getText() == "12-TET", "choosing from the list, and 12-TET");
                     sp->undo(); pump (200); const bool back = edo (sp) == 17; sp->undo(); pump (200);
-                    ok (back && edo (sp) == 12, "undo of both");
+                    ok (back && std::abs (sp->getKeyFrequency (61) - start) < 1e-6, "undo of both");
                     box->setSelectedId (id, juce::sendNotificationSync); pump (200);
                     box->setSelectedId (removeId, juce::sendNotificationSync); pump (200);
                     const bool removed = ! has ("17 equal divisions of 2_1.tun") && list.getTunings().size() == count - 1 && edo (sp) == 17 && box->getTextWhenNothingSelected().contains ("17");
@@ -779,7 +780,29 @@ int main (int argc, char** argv)
                 for (int slot : { 100, 0, 8 }) { sp->recallQuickPreset (slot); settle(); }
                 ok (edo (sp) == 17 && edo (P (a)) == 17 && sp->isTuningLinked(), "presets leave a locked tuning alone");
                 load (P (other), e19); P (other)->saveQuickPreset (100); P (other)->resetTuning(); P (other)->recallQuickPreset (100); settle();
-                ok (edo (P (other)) == 19 && edo (sp) == 17, "unlocked: presets bring their tuning");
+                ok (edo (P (other)) == 19 && edo (sp) == 17, "unlocked: single presets bring their tuning");
+                {
+                    // slot 101 is a layer preset
+                    auto* o = P (other);
+                    put (o, "baseFreq", 270); pump (300); o->saveQuickPreset (101);
+                    const auto xml = list.getSlotXml (101);
+                    ok (xml.isNotEmpty() && ! xml.contains ("19 equal") && ! xml.contains ("tuning") && ! xml.contains ("kbmFile") && ! xml.contains ("baseNote") && ! xml.contains ("baseFreq"), "layer presets do not contain the tuning");
+                    put (o, "baseFreq", 261.6255653f); pump (300);
+                    // the same preset as earlier versions wrote it
+                    auto old = juce::parseXML (xml);
+                    old->setAttribute ("tuningFile", e19.getFullPathName()); old->setAttribute ("kbmFile", "");
+                    auto* f = old->createNewChildElement ("PARAM"); f->setAttribute ("id", "baseFreq"); f->setAttribute ("value", 270.0);
+                    bool same = true;
+                    for (const bool earlier : { false, true })
+                    {
+                        if (earlier) list.setSlot (101, "old", old->toString());
+                        load (o, e31); o->recallQuickPreset (101); settle(); pump (300); same = same && edo (o) == 31;
+                        load (o, e17); o->recallQuickPreset (101); settle(); pump (300); same = same && edo (o) == 17;
+                        o->resetTuning(); o->recallQuickPreset (101); settle(); pump (300); same = same && edo (o) == 12 && o->getTuningFile() == juce::File();
+                    }
+                    ok (same, "layer presets, also ones saved by earlier versions, leave the tuning alone");
+                    list.clearSlot (101);
+                }
                 list.clearSlot (100);
 
                 juce::MemoryBlock state; P (a)->getStateInformation (state);

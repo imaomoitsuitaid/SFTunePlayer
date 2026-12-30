@@ -239,7 +239,7 @@ private:
     std::atomic<int> previewNoteOn { -1 };
     int previewCount = 0;
     bool previewPending = false;
-    void applyState (const juce::ValueTree& state, bool syncLoad, bool preview, bool clearEmptyLayers = false);
+    void applyState (const juce::ValueTree& state, bool syncLoad, bool preview, bool clearEmptyLayers = false, bool keepTuning = false);
 
     struct Step
     {
